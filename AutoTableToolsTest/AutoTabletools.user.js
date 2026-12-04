@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AutoTable 工具集
 // @namespace    miuyi.autotable.toolbox
-// @version      7.23.4
+// @version      7.23.5
 // @description  AutoTable 一体化效率增强工具：上下文快捷栏、更多文档工具、按钮勾选排序及独立开关、清除格式、图片说明、代码显示偏好、引用块及独立开关、文档链接编辑、图片尺寸、代码块、列表快捷操作、原生表格修复、编辑器能力面板、专注阅读、选中文字工具栏、代码块右上角复制图标与独立开关、表格内容居中显示与独立开关、菜单使用说明书图标与居中对齐修复、表格联系信息显示优化与独立开关（手机号分组显示，原始值保持不变）、文档表格增强（大纲可见高度与底部滚动修复 / 查找范围同行布局 / 书签独立开关 / 导航与书签分栏切换及侧栏收起 / 查找替换布局修复 / 大纲搜索筛选 / 批量展开折叠 / 文档阅读与折叠记忆 / 自定义书签 / 章节复制与导出 / 范围查找与替换预览 / 两种导航模式统一层级与折叠体验 / 标题与表格层级导航及独立开关 / 菜单边界定位与图标 / 冻结表头样式和停靠修复 / 表格跳转不抬升页面 / 行列浮层随文档滚动 / 跨度校验后的合并与拆分 / 合并格粘贴和行列编辑 / 合并格分组排序 / 区域 TSV/HTML 复制与矩形粘贴 / 扩行扩列确认 / 行列选择柄与排序 / 四方向插入 / 列宽设置 / 首行表头与冻结 / 右键菜单 / 跨格原生矩形拖选 / Shift 点击选区 / 无拖动区域选择 / 整行整列整表选择 / 拖选性能修复 / 迷你工具栏 / 原生命令适配 / 多单元格状态识别 / 防误嵌套 / 表格导航与健康检查 / 列宽热区增强）、四区式悬浮菜单信息架构（快捷 / 表格 / 文档 / 设置）、修复悬浮菜单打开异常、高亮状态显式反馈、页面加载期间悬浮菜单焦点稳定、字段组合编辑会话与草稿保护、无感性能加固（事件驱动菜单刷新 / 分区增量渲染 / 一帧上下文与字段缓存 / 默认不可见性能诊断）、工作流快捷操作、可配置正式记录条件、胶囊智能补位、鼠标松开零闪烁、可双向点击收展、可调尺寸上限且动效更丝滑的紧凑全视图搜索记录与搜索栏内置清空、收起侧边栏智能微标签识别增强、记录详情多行字段快捷短语适配、智能复制与稳定行列聚焦、字段组合、左右列置顶与列宽记忆及全部字段集中管理、自定义表格视觉样式、字段条件高亮规则组、快捷切换、重构后的分层规则管理面板、一体化组/规则操作流、日期语义、高级安全表达式、整行上下强调边缘与快捷开关、分页与批量进展、统一快捷短语规则中心、表格滚轮横纵轴反转、丝滑高级交互动效、Edge / Fluent 深色优化、文档工具，以及全部设置导出/导入/一键重置。
 // @author       MiuYi
 // @match        http://115.190.74.246/*
@@ -23,7 +23,7 @@
 // ==/UserScript==
 
 /* ============================================================================
- * AutoTable 工具集 V7.19.0
+ * AutoTable 工具集 V7.23.5
  * 当前整合能力：
  * - 表格：智能复制、行列聚焦、字段组合、左右列置顶、置顶列列宽记忆、全部表字段集中管理、可自定义置顶边界/当前格/行列高亮视觉样式、字段条件高亮（单元格/整行，支持规则组与快捷切换，规则组/规则分层管理，整行上下强调边缘可独立配置）、快捷表头置顶、分页增强、滚轮横纵轴反转
  * - 批量：已选行批量追加进展；快捷短语与文本编辑共用统一规则中心
@@ -41,6 +41,229 @@
  * - 性能：V7.16.7 完成 P8 性能回归与诊断层；V7.17 文档表格增强继续采用事件委托、RAF 合并与单一结构 Observer，不引入轮询
  * ========================================================================== */
 
+
+(() => {
+'use strict';
+
+const ATTExpression = (() => {
+    const cache = new Map();
+    const precedence = {'||':1,'&&':2,'==':3,'!=':3,'===':3,'!==':3,'>':4,'>=':4,'<':4,'<=':4,'+':5,'-':5,'*':6,'/':6,'%':6};
+
+    function compile(expression) {
+        const source = String(expression ?? '');
+        if (cache.has(source)) return cache.get(source);
+        if (source.length > 16384) throw new Error('表达式过长');
+        const tokens = [];
+        let i = 0;
+        while (i < source.length) {
+            const ch = source[i];
+            if (/\s/.test(ch)) { i++; continue; }
+            if (ch === '"' || ch === "'") {
+                const quote = ch;
+                let value = '', closed = false;
+                i++;
+                while (i < source.length) {
+                    const c = source[i++];
+                    if (c === quote) { closed = true; break; }
+                    if (c === '\\') {
+                        if (i >= source.length) break;
+                        const e = source[i++];
+                        const escapes = {n:'\n',r:'\r',t:'\t','\\':'\\','"':'"',"'":"'"};
+                        value += Object.hasOwn(escapes, e) ? escapes[e] : '\\' + e;
+                    } else value += c;
+                }
+                if (!closed) throw new Error('字符串没有结束引号');
+                tokens.push({type:'literal', value});
+            } else if (/\d/.test(ch) || (ch === '.' && /\d/.test(source[i + 1] || ''))) {
+                const number = source.slice(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)/)[0];
+                tokens.push({type:'literal', value:Number(number)});
+                i += number.length;
+            } else if (/[A-Za-z_]/.test(ch)) {
+                const start = i++;
+                while (i < source.length && /[A-Za-z0-9_]/.test(source[i])) i++;
+                tokens.push({type:'id', value:source.slice(start, i)});
+            } else {
+                const op = ['===','!==','&&','||','==','!=','>=','<='].find(value => source.startsWith(value, i)) || ch;
+                if (op.length === 1 && !'+-*/%!><()?,:'.includes(op)) throw new Error(`不支持的字符：${ch}`);
+                tokens.push({type:'op', value:op});
+                i += op.length;
+            }
+            if (tokens.length > 2048) throw new Error('表达式过于复杂');
+        }
+        tokens.push({type:'eof', value:''});
+        const references = [];
+        let p = 0, depth = 0;
+        const peek = () => tokens[p];
+        const isOp = value => peek().type === 'op' && peek().value === value;
+        const take = value => {
+            const token = peek();
+            if (value !== undefined && !isOp(value)) throw new Error(`期望 ${value}，实际 ${token.value || '结束'}`);
+            p++;
+            return token;
+        };
+        const nested = read => {
+            if (++depth > 64) throw new Error('表达式嵌套过深');
+            try { return read(); } finally { depth--; }
+        };
+        const primary = () => {
+            const token = peek();
+            if (token.type === 'literal') { take(); return token; }
+            if (isOp('(')) {
+                take('(');
+                const node = nested(ternary);
+                take(')');
+                return node;
+            }
+            if (token.type !== 'id') throw new Error(`无法解析：${token.value || '表达式结束'}`);
+            const name = take().value;
+            if (!isOp('(')) {
+                references.push({name, call:false});
+                return {type:'variable', name};
+            }
+            take('(');
+            const args = [];
+            if (!isOp(')')) {
+                do {
+                    args.push(nested(ternary));
+                    if (!isOp(',')) break;
+                    take(',');
+                } while (true);
+            }
+            take(')');
+            references.push({name, call:true});
+            return {type:'call', name, args};
+        };
+        const unary = () => {
+            const op = peek().value;
+            if (peek().type === 'op' && ['!','+','-'].includes(op)) {
+                take();
+                return {type:'unary', op, node:nested(unary)};
+            }
+            return primary();
+        };
+        const binary = (min = 1) => {
+            let left = unary();
+            while (peek().type === 'op' && (precedence[peek().value] || 0) >= min) {
+                const op = take().value;
+                left = {type:'binary', op, left, right:binary(precedence[op] + 1)};
+            }
+            return left;
+        };
+        const ternary = () => {
+            const condition = binary();
+            if (!isOp('?')) return condition;
+            take('?');
+            const yes = nested(ternary);
+            take(':');
+            return {type:'conditional', condition, yes, no:nested(ternary)};
+        };
+        const ast = ternary();
+        if (peek().type !== 'eof') throw new Error(`多余内容：${peek().value}`);
+        const compiled = {ast, references};
+        if (cache.size >= 80) cache.delete(cache.keys().next().value);
+        cache.set(source, compiled);
+        return compiled;
+    }
+
+    function evaluate(expression, {vars, funcs}) {
+        const {ast, references} = compile(expression);
+        for (const {name, call} of references) {
+            if (call ? !Object.hasOwn(funcs, name) || typeof funcs[name] !== 'function' : !Object.hasOwn(vars, name)) {
+                throw new Error(`${call ? '不允许的函数' : '未知变量'}：${name}`);
+            }
+        }
+        const visit = node => {
+            if (node.type === 'literal') return node.value;
+            if (node.type === 'variable') return vars[node.name];
+            if (node.type === 'call') return funcs[node.name](...node.args.map(visit));
+            if (node.type === 'conditional') return visit(node.condition) ? visit(node.yes) : visit(node.no);
+            if (node.type === 'unary') {
+                const value = visit(node.node);
+                return node.op === '!' ? !value : node.op === '+' ? Number(value) : -Number(value);
+            }
+            const a = visit(node.left);
+            if (node.op === '||') return a || visit(node.right);
+            if (node.op === '&&') return a && visit(node.right);
+            const b = visit(node.right);
+            switch (node.op) {
+                case '==': return a == b;
+                case '!=': return a != b;
+                case '===': return a === b;
+                case '!==': return a !== b;
+                case '>': return a > b;
+                case '>=': return a >= b;
+                case '<': return a < b;
+                case '<=': return a <= b;
+                case '+': return typeof a === 'string' || typeof b === 'string' ? String(a ?? '') + String(b ?? '') : Number(a) + Number(b);
+                case '-': return Number(a) - Number(b);
+                case '*': return Number(a) * Number(b);
+                case '/': return Number(a) / Number(b);
+                case '%': return Number(a) % Number(b);
+            }
+        };
+        return visit(ast);
+    }
+    return {evaluate};
+})();
+
+const ATTDocumentContext = (() => {
+    const editorSelector = '.document-view-shell .document-editor__content,.document-editor__content.tiptap.ProseMirror,.ProseMirror.document-editor__content';
+    const structureSelector = `${editorSelector},.document-editor__content,.document-view-page,.document-view-shell,#att-toolbox-root,.att-tabs,.att-content,[data-tab="document-tools"],[data-section="document-tools"],#att-document-tools-section,#att-document-outline,#att-doc-search-card`;
+    const listeners = new Set();
+    let observer = null, timer = 0, candidates = null;
+    function schedule() {
+        candidates = null;
+        if (timer) return;
+        timer = window.setTimeout(() => {
+            timer = 0;
+            candidates = null;
+            const perf = globalThis.__attPerfStats;
+            if (perf) perf.counters.documentContextCallbacks++;
+            for (const listener of listeners) {
+                try { listener(); } catch (err) { console.warn('[AutoTable 文档上下文]', err); }
+            }
+        }, 40);
+    }
+    function relevant(record) {
+        const target = record.target instanceof Element ? record.target : record.target?.parentElement;
+        if (target?.closest('.grid-virtual-body')) return false;
+        if (record.type === 'attributes') {
+            if (!target || record.oldValue === target.getAttribute(record.attributeName)) return false;
+            if (candidates?.some(node => target.contains(node)) || target.matches(editorSelector)) return true;
+            return !target.closest(editorSelector) && Boolean(target.querySelector(editorSelector));
+        }
+        return [...record.addedNodes, ...record.removedNodes].some(node =>
+            node instanceof Element && (node.matches(structureSelector) || node.querySelector(structureSelector)));
+    }
+    function findEditor(allowHidden = false) {
+        if (!candidates || candidates.some(node => !node.isConnected || !node.matches(editorSelector))) {
+            candidates = Array.from(document.querySelectorAll(editorSelector));
+            const perf = globalThis.__attPerfStats;
+            if (perf) perf.counters.documentContextQueries++;
+        }
+        return candidates.find(node => {
+            const style = getComputedStyle(node);
+            const visible = allowHidden ? node.getClientRects().length > 0 : (() => {
+                const rect = node.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            })();
+            return visible && style.display !== 'none' && style.visibility !== 'hidden';
+        }) || (allowHidden ? candidates[0] : null) || null;
+    }
+    function subscribe(listener) {
+        listeners.add(listener);
+        if (!observer) {
+            observer = new MutationObserver(records => { if (records.some(relevant)) schedule(); });
+            observer.observe(document.documentElement, {childList:true, subtree:true, attributes:true,
+                attributeFilter:['class','style','hidden','data-document-id','data-record-id'], attributeOldValue:true});
+            window.addEventListener('popstate', schedule);
+            window.addEventListener('hashchange', schedule);
+            window.addEventListener('resize', schedule, {passive:true});
+        }
+        listener();
+    }
+    return {subscribe, findEditor, refresh:schedule};
+})();
 
 /* ============================================================================
  * AutoTable P8 性能诊断与回归监测 V7.16.7
@@ -67,6 +290,8 @@
         panelAnchorLayouts: 0,
         panelStableClamps: 0,
         mainObserverCallbacks: 0,
+        documentContextCallbacks: 0,
+        documentContextQueries: 0,
         virtualObserverFastSkips: 0,
         tableContextCacheHits: 0,
         tableContextCacheMisses: 0,
@@ -215,7 +440,7 @@
     const PERF = globalThis.__attPerfStats || null;
 
     const APP = {
-        version: 'V7.23.4',
+        version: 'V7.23.5',
         prefix: 'att_v3_',
         rootId: 'att-toolbox-root',
         panelId: 'att-toolbox-panel',
@@ -393,6 +618,9 @@
             headers: {},
             latestQuery: null,
             recordsById: new Map(),
+            scope: '',
+            revision: 0,
+            querySequence: 0,
             ready: false
         },
         bulkProgressPhrases: [],
@@ -606,9 +834,11 @@
             throw new Error('备份缺少 gmStorage 设置数据');
         }
 
-        const gmEntries = Object.entries(raw.gmStorage)
-            .filter(([key]) => typeof key === 'string' && key.length > 0 && key.length <= 256);
+        const gmEntries = Object.entries(raw.gmStorage);
         if (gmEntries.length > 5000) throw new Error('备份中的设置项数量异常');
+        if (gmEntries.some(([key]) => !key || key.length > 256)) {
+            throw new Error('备份包含无效的设置键，已停止导入');
+        }
 
         const pageEntries = raw.pageLocalStorage && typeof raw.pageLocalStorage === 'object' && !Array.isArray(raw.pageLocalStorage)
             ? Object.entries(raw.pageLocalStorage).filter(([key]) => SETTINGS_BACKUP.localStorageKeys.includes(key))
@@ -637,24 +867,85 @@
     }
 
     function applyImportedBackup(validated) {
-        // 导入采用“完整替换”而不是局部合并：备份里没有的当前新版设置会回退到新版默认值。
-        clearAllUserscriptGMSettings();
-        clearToolPageLocalStorage();
+        let oldGM, oldPage;
+        try {
+            const keys = GM_listValues();
+            if (!Array.isArray(keys)) throw new Error('无法枚举脚本设置');
+            oldGM = new Map(keys.map(key => [key, GM_getValue(key)]));
+            oldPage = new Map(SETTINGS_BACKUP.localStorageKeys.map(key => [key, localStorage.getItem(key)]));
+        } catch (err) {
+            throw new Error(`无法完整读取当前设置，未执行导入：${err?.message || err}`);
+        }
 
-        let written = 0;
-        for (const [key, value] of validated.gmEntries) {
-            try {
+        const importedGM = new Map(validated.gmEntries);
+        const importedPage = new Map(validated.pageEntries);
+        const touched = [];
+        let operation = '';
+        try {
+            for (const [key, value] of importedGM) {
+                operation = `写入脚本设置 ${key}`;
+                touched.push(['gm', key]);
                 GM_setValue(key, value);
-                written += 1;
-            } catch (err) {
-                console.warn('[AutoTable 工具集] 写入导入设置失败：', key, err);
             }
+            for (const [key, value] of importedPage) {
+                operation = `写入页面设置 ${key}`;
+                touched.push(['page', key]);
+                localStorage.setItem(key, String(value));
+            }
+            for (const key of oldGM.keys()) {
+                if (importedGM.has(key)) continue;
+                operation = `删除旧脚本设置 ${key}`;
+                touched.push(['gm', key]);
+                GM_deleteValue(key);
+            }
+            for (const key of oldPage.keys()) {
+                if (importedPage.has(key)) continue;
+                operation = `删除旧页面设置 ${key}`;
+                touched.push(['page', key]);
+                localStorage.removeItem(key);
+            }
+            return importedGM.size;
+        } catch (err) {
+            const rollbackFailures = [];
+            for (const [kind, key] of touched.reverse()) {
+                try {
+                    if (kind === 'gm') {
+                        if (oldGM.has(key)) GM_setValue(key, oldGM.get(key));
+                        else GM_deleteValue(key);
+                    } else if (oldPage.get(key) === null) {
+                        localStorage.removeItem(key);
+                    } else {
+                        localStorage.setItem(key, oldPage.get(key));
+                    }
+                } catch (_) { rollbackFailures.push(`${kind}:${key}`); }
+            }
+            const error = new Error(`${operation}失败：${err?.message || err}。` +
+                (rollbackFailures.length ? `恢复未完成：${rollbackFailures.join('、')}` : '已恢复导入前设置'));
+            if (rollbackFailures.length) {
+                error.recoveryBackup = {
+                    format: SETTINGS_BACKUP.format, schemaVersion: SETTINGS_BACKUP.schemaVersion,
+                    appVersion: APP.version, exportedAt: new Date().toISOString(),
+                    gmStorage: Object.fromEntries(oldGM),
+                    pageLocalStorage: Object.fromEntries([...oldPage].filter(([, value]) => value !== null))
+                };
+            }
+            throw error;
         }
+    }
 
-        for (const [key, value] of validated.pageEntries) {
-            try { localStorage.setItem(key, String(value)); } catch (_) {}
-        }
-        return written;
+    function chooseToolSettingsFile(input) {
+        return new Promise((resolve, reject) => {
+            const cleanup = () => {
+                input.removeEventListener('change', onChange);
+                input.removeEventListener('cancel', onCancel);
+            };
+            const finish = file => { cleanup(); resolve(file); };
+            const onChange = () => finish(input.files?.[0] || null);
+            const onCancel = () => finish(null);
+            input.addEventListener('change', onChange, { once: true });
+            input.addEventListener('cancel', onCancel, { once: true });
+            try { input.click(); } catch (err) { cleanup(); reject(err); }
+        });
     }
 
     async function chooseAndImportAllToolSettings() {
@@ -665,10 +956,7 @@
         document.body.appendChild(input);
 
         try {
-            const file = await new Promise(resolve => {
-                input.addEventListener('change', () => resolve(input.files?.[0] || null), { once: true });
-                input.click();
-            });
+            const file = await chooseToolSettingsFile(input);
             if (!file) return;
 
             let parsed;
@@ -695,6 +983,9 @@
         } catch (err) {
             console.error('[AutoTable 工具集] 导入全部设置失败：', err);
             alert(`导入失败：${err?.message || err}`);
+            if (err.recoveryBackup && confirm('部分设置未能恢复。是否下载导入前的完整恢复备份？')) {
+                downloadTextFile(makeBackupFilename(), JSON.stringify(err.recoveryBackup, null, 2));
+            }
         } finally {
             input.remove();
         }
@@ -7611,58 +7902,54 @@
     // ============================================================
 
     function headersToPlainObject(headersLike) {
-        const out = {};
-
-        try {
-            if (!headersLike) return out;
-
-            if (headersLike instanceof Headers) {
-                headersLike.forEach((value, key) => {
-                    out[String(key).toLowerCase()] = String(value);
-                });
-                return out;
-            }
-
-            if (Array.isArray(headersLike)) {
-                for (const pair of headersLike) {
-                    if (!Array.isArray(pair) || pair.length < 2) continue;
-                    out[String(pair[0]).toLowerCase()] = String(pair[1]);
-                }
-                return out;
-            }
-
-            for (const [key, value] of Object.entries(headersLike)) {
-                out[String(key).toLowerCase()] = String(value);
-            }
-        } catch (err) {
-            console.warn('[AutoTable 工具集] 读取请求头失败：', err);
+        const out = Object.create(null);
+        if (!headersLike) return out;
+        if (typeof headersLike.forEach === 'function' && !Array.isArray(headersLike)) {
+            headersLike.forEach((value, key) => { out[String(key).toLowerCase()] = String(value); });
+        } else {
+            const entries = Array.isArray(headersLike) ? headersLike : Object.entries(headersLike);
+            for (const [key, value] of entries) out[String(key).toLowerCase()] = String(value);
         }
-
         return out;
+    }
+
+    function invalidateCapturedQuery() {
+        state.apiCapture.revision++;
+        state.apiCapture.latestQuery = null;
+        state.apiCapture.recordsById.clear();
+    }
+
+    function syncCaptureScope() {
+        const scope = `${location.origin}${location.pathname}${location.search}`;
+        if (state.apiCapture.scope !== scope) {
+            state.apiCapture.scope = scope;
+            invalidateCapturedQuery();
+        }
+        return scope;
     }
 
     function captureUsefulApiHeaders(headersLike) {
         const all = headersToPlainObject(headersLike);
-        const next = { ...state.apiCapture.headers };
-
-        // 只缓存正常保存真正需要的认证/工作区信息。
-        for (const key of ['authorization', 'x-workspace-id']) {
-            if (all[key]) next[key] = all[key];
-        }
-
+        const keys = ['authorization', 'x-workspace-id'];
+        const previous = state.apiCapture.headers;
+        const next = {};
+        for (const key of keys) if (all[key]) next[key] = all[key];
+        const changed = keys.some(key => (previous[key] || '') !== (next[key] || ''));
+        if (changed) invalidateCapturedQuery();
         state.apiCapture.headers = next;
-        state.apiCapture.ready = Boolean(
-            next.authorization || next['x-workspace-id']
-        );
+        state.apiCapture.ready = Boolean(next.authorization || next['x-workspace-id']);
     }
 
-    function rememberQueryItems(data) {
-        const items = Array.isArray(data?.items) ? data.items : [];
+    function isCurrentCapturedQuery(query) {
+        syncCaptureScope();
+        return Boolean(query && query === state.apiCapture.latestQuery &&
+            query.scope === state.apiCapture.scope && query.revision === state.apiCapture.revision);
+    }
 
-        for (const item of items) {
-            if (!item?.id) continue;
-            state.apiCapture.recordsById.set(item.id, item);
-        }
+    function rememberQueryItems(data, query, captureSnapshot = true) {
+        if (!isCurrentCapturedQuery(query) || !Array.isArray(data?.items)) return;
+        if (captureSnapshot) query.items = data.items;
+        state.apiCapture.recordsById = new Map(data.items.filter(item => item?.id).map(item => [String(item.id), item]));
     }
 
     function installAutoTableFetchCapture() {
@@ -7676,28 +7963,54 @@
         const originalFetch = pageWindow.fetch;
 
         async function wrappedFetch(input, init = {}) {
-            let url = '';
             let method = 'GET';
             let headersLike = null;
             let bodyText = null;
 
+            let absolute = null, query = null;
             try {
-                url = typeof input === 'string'
-                    ? input
-                    : (input?.url || '');
-
-                method = String(
-                    init?.method ||
-                    input?.method ||
-                    'GET'
-                ).toUpperCase();
-
-                headersLike = init?.headers || input?.headers || null;
-                captureUsefulApiHeaders(headersLike);
-
-                if (typeof init?.body === 'string') {
-                    bodyText = init.body;
-                }
+                const url = typeof input === 'string' ? input : input?.url || input?.href || '';
+                absolute = new URL(url, location.href);
+                const eligible = absolute.origin === location.origin &&
+                    /\/(?:tables\/[^/]+\/records\/query|records\/[^/]+|auth\/me(?:\/theme)?)$/i.test(absolute.pathname);
+                if (eligible) {
+                    syncCaptureScope();
+                    method = String(init?.method || input?.method || 'GET').toUpperCase();
+                    headersLike = init?.headers !== undefined ? init.headers : input?.headers;
+                    if (/\/auth\/me(?:\/theme)?$/i.test(absolute.pathname)) {
+                        const accountHeaders = headersToPlainObject(headersLike);
+                        const captured = state.apiCapture.headers;
+                        if ((accountHeaders.authorization || '') !== (captured.authorization || '') ||
+                            Object.hasOwn(accountHeaders, 'x-workspace-id') &&
+                            (accountHeaders['x-workspace-id'] || '') !== (captured['x-workspace-id'] || '')) {
+                            invalidateCapturedQuery();
+                            state.apiCapture.headers = {};
+                            state.apiCapture.ready = false;
+                        }
+                    } else {
+                        captureUsefulApiHeaders(headersLike);
+                    }
+                    let bodyReady = Promise.resolve(null);
+                    if (typeof init?.body === 'string') {
+                        bodyText = init.body;
+                        bodyReady = Promise.resolve(bodyText);
+                    } else if (init?.body === undefined && typeof input?.clone === 'function') {
+                        bodyReady = input.clone().text().catch(() => null);
+                    }
+                    const tableId = absolute.pathname.match(/\/tables\/([^/]+)\/records\/query$/i)?.[1];
+                    if (method === 'POST' && tableId && tableId === getCurrentTableAndViewIds().tableId) {
+                        query = {
+                            url: absolute.pathname + absolute.search,
+                            scope: state.apiCapture.scope, revision: state.apiCapture.revision,
+                            sequence: ++state.apiCapture.querySequence, completed: false, body: null, items: null,
+                            bodyReady: bodyReady.then(text => {
+                                try { return text ? JSON.parse(text) : null; } catch (_) { return null; }
+                            })
+                        };
+                        state.apiCapture.latestQuery = query;
+                        state.apiCapture.recordsById.clear();
+                    }
+                } else absolute = null;
             } catch (err) {
                 console.warn('[AutoTable 工具集] 捕获 fetch 请求信息失败：', err);
             }
@@ -7705,7 +8018,7 @@
             const response = await originalFetch.apply(this, arguments);
 
             try {
-                const absolute = new URL(url, location.href);
+                if (!absolute || response.redirected || (response.url && new URL(response.url).origin !== absolute.origin)) return response;
 
                 // AutoTable 切换主题时实际调用：
                 // PATCH /auth/me/theme  body: {"themeMode":"dark|light"}
@@ -7742,27 +8055,14 @@
                     }
                 }
 
-                const isQuery =
-                    method === 'POST' &&
-                    /\/tables\/[^/]+\/records\/query$/i.test(absolute.pathname);
-
-                if (isQuery) {
-                    let body = null;
-
-                    if (bodyText) {
-                        try {
-                            body = JSON.parse(bodyText);
-                        } catch {}
+                if (query && isCurrentCapturedQuery(query)) {
+                    query.completed = response.ok;
+                    query.bodyReady.then(body => {
+                        if (isCurrentCapturedQuery(query)) query.body = body;
+                    });
+                    if (response.ok) {
+                        response.clone().json().then(data => rememberQueryItems(data, query)).catch(() => {});
                     }
-
-                    state.apiCapture.latestQuery = {
-                        url: absolute.pathname + absolute.search,
-                        body
-                    };
-
-                    response.clone().json().then(data => {
-                        rememberQueryItems(data);
-                    }).catch(() => {});
                 }
             } catch {}
 
@@ -7781,7 +8081,26 @@
         state.apiCapture.originalFetch = originalFetch;
     }
 
+    function installCaptureNavigationHooks() {
+        const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        if (!pageWindow.history) return;
+        syncCaptureScope();
+        for (const name of ['pushState', 'replaceState']) {
+            const original = pageWindow.history[name];
+            if (typeof original !== 'function') continue;
+            pageWindow.history[name] = function (...args) {
+                const result = original.apply(this, args);
+                syncCaptureScope();
+                ATTDocumentContext.refresh();
+                return result;
+            };
+        }
+    }
+
     installAutoTableFetchCapture();
+    installCaptureNavigationHooks();
+    window.addEventListener('popstate', syncCaptureScope);
+    window.addEventListener('hashchange', syncCaptureScope);
 
     function normalizeComboList(value) {
         const source = Array.isArray(value) ? value : DEFAULTS.combos;
@@ -14607,6 +14926,10 @@
     }
 
     async function apiFetch(path, options = {}) {
+        const absolute = new URL(path, location.href);
+        if (absolute.origin !== location.origin || !/\/(?:tables\/[^/]+\/records\/query|records\/[^/]+)$/i.test(absolute.pathname)) {
+            throw new Error('已阻止非同源或非记录接口请求');
+        }
         const pageWindow = typeof unsafeWindow !== 'undefined'
             ? unsafeWindow
             : window;
@@ -14628,7 +14951,8 @@
         const response = await fetchImpl.call(pageWindow, path, {
             credentials: 'include',
             ...options,
-            headers
+            headers,
+            redirect: 'error'
         });
 
         return response;
@@ -14674,92 +14998,94 @@
             record.rawValues?.[fieldId] ??
             '';
 
-        return String(value ?? '').trim();
+        return String(value ?? '').replace(/[​-‍⁠﻿]/g, '').replace(/\r\n?/g, '\n').trim();
     }
 
-    function recordMatchesIdentity(record, identity, root) {
+    function buildBulkRecordIndex(items, root) {
         const defs = getGridIdentityFieldDefs(root);
-
-        const checks = [];
-
-        if (identity.businessCode && defs.businessCode) {
-            checks.push(
-                recordDisplayValue(record, defs.businessCode.fieldId) === identity.businessCode
-            );
+        const byId = new Map(), byIdentity = new Map();
+        for (const record of items) {
+            if (!record?.id) continue;
+            const id = String(record.id);
+            if (byId.has(id)) throw new Error('查询返回重复 recordId，已停止批量更新');
+            byId.set(id, record);
+            const key = JSON.stringify(Object.values(defs).map(def => recordDisplayValue(record, def?.fieldId)));
+            const candidates = byIdentity.get(key) || [];
+            candidates.push(record);
+            byIdentity.set(key, candidates);
         }
-
-        if (identity.businessName && defs.businessName) {
-            checks.push(
-                recordDisplayValue(record, defs.businessName.fieldId) === identity.businessName
-            );
-        }
-
-        if (identity.projectName && defs.projectName) {
-            checks.push(
-                recordDisplayValue(record, defs.projectName.fieldId) === identity.projectName
-            );
-        }
-
-        return checks.length > 0 && checks.every(Boolean);
+        return {defs, byId, byIdentity};
     }
 
-    function findCapturedRecordForRow(row, root) {
+    function getBulkRecordAttr(row) {
+        for (const name of ['data-record-id', 'data-record-key', 'data-row-id', 'data-row-key', 'data-recordid', 'data-rowid']) {
+            const value = row.getAttribute(name);
+            if (value) return {name, value};
+        }
+        return null;
+    }
+
+    function findCapturedRecordForRow(row, root, index) {
         const identity = getSelectedRowIdentity(row, root);
-
-        const records = Array.from(state.apiCapture.recordsById.values());
-
-        // 优先三字段精确匹配；如果关系字段 display/raw 差异导致失败，
-        // 再退回商业编码（该表当前最稳定的唯一业务标识）。
-        let record = records.find(item =>
-            recordMatchesIdentity(item, identity, root)
-        );
-
-        if (!record && identity.businessCode) {
-            const defs = getGridIdentityFieldDefs(root);
-
-            record = records.find(item =>
-                recordDisplayValue(item, defs.businessCode?.fieldId) === identity.businessCode
-            );
+        const stableAttr = getBulkRecordAttr(row);
+        const stableId = stableAttr?.value;
+        if (stableId && index.byId.has(stableId)) {
+            return {identity, record:index.byId.get(stableId), reason:''};
         }
-
+        if (stableId && /^data-record-?id$/i.test(stableAttr.name)) {
+            return {identity, record:null, reason:'recordId 不在本次查询快照中'};
+        }
+        const complete = identity.businessCode && Object.values(index.defs).every(def =>
+            def && row.querySelector(`.grid-cell[data-grid-field-id="${cssEscape(def.fieldId)}"]`));
+        if (!complete) return {identity, record:null, reason:'身份字段未完整显示，无法安全匹配'};
+        const key = JSON.stringify(Object.values(identity));
+        const candidates = index.byIdentity.get(key) || [];
         return {
-            identity,
-            record: record || null
+            identity, record: candidates.length === 1 ? candidates[0] : null,
+            reason: candidates.length > 1 ? '存在多条相同身份记录' : '本次查询中没有对应记录'
         };
     }
 
-    async function refreshCapturedPageRecords() {
-        const latest = state.apiCapture.latestQuery;
+    function bulkRowFingerprint(row, root) {
+        return JSON.stringify([getBulkRecordAttr(row)?.value || '', getSelectedRowIdentity(row, root)]);
+    }
 
-        if (!latest?.url || !latest?.body) {
-            return {
-                ok: false,
-                reason: '尚未捕获当前视图的 records/query 请求'
-            };
+    function assertBulkContext(batch) {
+        const rows = getSelectedGridRowsForBulkProgress();
+        if (!isCurrentCapturedQuery(batch.query) || getVisibleGridRoot() !== batch.root ||
+            getProgressFieldDef(batch.root)?.fieldId !== batch.progressFieldId ||
+            rows.length !== batch.rows.length || (getBulkSelectedCountFromPage() || rows.length) !== rows.length ||
+            rows.some(row => !batch.fingerprints.has(row) || !row.isConnected ||
+                bulkRowFingerprint(row, batch.root) !== batch.fingerprints.get(row))) {
+            throw new Error('页面、查询或选中记录已变化，已停止后续写入；此前已保存的记录不会回退');
         }
+    }
 
-        const response = await apiFetch(latest.url, {
-            method: 'POST',
-            body: JSON.stringify(latest.body)
-        });
-
-        if (!response.ok) {
-            return {
-                ok: false,
-                reason: `刷新当前记录失败：HTTP ${response.status}`
-            };
+    async function refreshCapturedPageRecords(query = state.apiCapture.latestQuery) {
+        if (!isCurrentCapturedQuery(query) || !query.completed) {
+            return {ok:false, reason:'当前视图查询尚未就绪，请等待加载完成后重试'};
         }
-
+        const body = await query.bodyReady;
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !isCurrentCapturedQuery(query)) {
+            return {ok:false, reason:'当前查询上下文已失效或无法读取'};
+        }
+        const response = await apiFetch(query.url, {method:'POST', body:JSON.stringify(body)});
+        if (!response.ok) return {ok:false, reason:`刷新当前记录失败：HTTP ${response.status}`};
         const data = await response.json();
-        rememberQueryItems(data);
-
-        return {
-            ok: true,
-            items: Array.isArray(data?.items) ? data.items : []
-        };
+        if (!isCurrentCapturedQuery(query) || !Array.isArray(data?.items)) {
+            return {ok:false, reason:'查询上下文已变化或记录响应无效'};
+        }
+        rememberQueryItems(data, query, false);
+        return {ok:true, items:data.items, query};
     }
 
-    async function directPatchProgress(record, progressFieldId, newValue) {
+    function isValidRecordVersion(version) {
+        return (typeof version === 'number' || typeof version === 'string' && version.trim() !== '') &&
+            Number.isSafeInteger(Number(version)) && Number(version) >= 0;
+    }
+
+    async function directPatchProgress(record, progressFieldId, newValue, query) {
+        if (!isCurrentCapturedQuery(query)) return {ok:false, reason:'查询上下文已变化，已阻止保存'};
         if (!record?.id) {
             return {
                 ok: false,
@@ -14767,7 +15093,7 @@
             };
         }
 
-        if (!Number.isFinite(Number(record.version))) {
+        if (!isValidRecordVersion(record.version)) {
             return {
                 ok: false,
                 reason: '缺少当前记录 version'
@@ -14808,8 +15134,8 @@
             };
         }
 
-        if (data?.id) {
-            state.apiCapture.recordsById.set(data.id, data);
+        if (data?.id && isCurrentCapturedQuery(query)) {
+            state.apiCapture.recordsById.set(String(data.id), data);
         }
 
         return {
@@ -15959,48 +16285,6 @@
      * 不是 eval / new Function。只解析受限表达式语法，禁止访问 window、document、网络与存储。
      * 支持：{{= expr}}、{{#if expr}}...{{else}}...{{/if}}
      * ===================================================================== */
-    function phraseExprTokenizeV71(input) {
-        const src = String(input ?? '');
-        const out = [];
-        let i = 0;
-        const isIdStart = ch => /[A-Za-z_]/.test(ch);
-        const isId = ch => /[A-Za-z0-9_]/.test(ch);
-        while (i < src.length) {
-            const ch = src[i];
-            if (/\s/.test(ch)) { i++; continue; }
-            if (ch === '"' || ch === "'") {
-                const quote = ch; let value = ''; i++; let closed = false;
-                while (i < src.length) {
-                    const c = src[i++];
-                    if (c === quote) { closed = true; break; }
-                    if (c === '\\') {
-                        if (i >= src.length) break;
-                        const e = src[i++];
-                        const map = { n:'\n', r:'\r', t:'\t', '\\':'\\', '"':'"', "'":"'" };
-                        value += Object.prototype.hasOwnProperty.call(map, e) ? map[e] : ('\\' + e);
-                    } else value += c;
-                }
-                if (!closed) throw new Error('字符串没有结束引号');
-                out.push({ type:'string', value }); continue;
-            }
-            if (/\d/.test(ch) || (ch === '.' && /\d/.test(src[i+1] || ''))) {
-                const m = src.slice(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);
-                out.push({ type:'number', value:Number(m[0]) }); i += m[0].length; continue;
-            }
-            if (isIdStart(ch)) {
-                let j = i + 1; while (j < src.length && isId(src[j])) j++;
-                out.push({ type:'id', value:src.slice(i,j) }); i=j; continue;
-            }
-            const op3 = src.slice(i,i+3), op2 = src.slice(i,i+2);
-            if (['===','!=='].includes(op3)) { out.push({type:'op',value:op3}); i+=3; continue; }
-            if (['&&','||','==','!=','>=','<='].includes(op2)) { out.push({type:'op',value:op2}); i+=2; continue; }
-            if ('+-*/%!><()?,:'.includes(ch)) { out.push({type:'op',value:ch}); i++; continue; }
-            throw new Error(`不支持的字符：${ch}`);
-        }
-        out.push({type:'eof',value:''});
-        return out;
-    }
-
     function phraseExprGetRowFieldV71(context, name) {
         return getEditorQuickPhraseConditionValue({source:'row_field', target:String(name ?? ''), operator:'contains', value:''}, context);
     }
@@ -16042,38 +16326,7 @@
     }
 
     function phraseExprEvalV71(expression, context, rule) {
-        const tokens=phraseExprTokenizeV71(expression); let p=0;
-        const env=phraseExprEnvV71(context,rule);
-        const peek=()=>tokens[p]||{type:'eof',value:''};
-        const take=(value=null)=>{const t=peek();if(value!==null&&t.value!==value)throw new Error(`期望 ${value}，实际 ${t.value||'结束'}`);p++;return t;};
-        const prec={'||':1,'&&':2,'==':3,'!=':3,'===':3,'!==':3,'>':4,'>=':4,'<':4,'<=':4,'+':5,'-':5,'*':6,'/':6,'%':6};
-        const apply=(op,a,b)=>{switch(op){
-            case'||':return a||b;case'&&':return a&&b;case'==':return a==b;case'!=':return a!=b;case'===':return a===b;case'!==':return a!==b;
-            case'>':return a>b;case'>=':return a>=b;case'<':return a<b;case'<=':return a<=b;
-            case'+':return (typeof a==='string'||typeof b==='string')?String(a??'')+String(b??''):Number(a)+Number(b);
-            case'-':return Number(a)-Number(b);case'*':return Number(a)*Number(b);case'/':return Number(a)/Number(b);case'%':return Number(a)%Number(b);
-            default:throw new Error(`不支持运算符 ${op}`);
-        }};
-        const primary=()=>{
-            const t=peek();
-            if(t.type==='number'||t.type==='string'){p++;return t.value;}
-            if(t.type==='op'&&t.value==='('){take('(');const v=ternary();take(')');return v;}
-            if(t.type==='id'){
-                p++; const name=t.value;
-                if(peek().type==='op'&&peek().value==='('){
-                    take('('); const args=[];
-                    if(!(peek().type==='op'&&peek().value===')')){while(true){args.push(ternary());if(peek().type==='op'&&peek().value===','){take(',');continue;}break;}}
-                    take(')'); const fn=env.funcs[name]; if(typeof fn!=='function')throw new Error(`不允许的函数：${name}`); return fn(...args);
-                }
-                if(Object.prototype.hasOwnProperty.call(env.vars,name))return env.vars[name];
-                throw new Error(`未知变量：${name}`);
-            }
-            throw new Error(`无法解析：${t.value||'表达式结束'}`);
-        };
-        const unary=()=>{const tok=peek(),op=tok.value;if(tok.type==='op'&&['!','+','-'].includes(op)){take(op);const v=unary();return op==='!'?!v:op==='+'?Number(v):-Number(v);}return primary();};
-        const binary=(min=1)=>{let left=unary();while(true){const tok=peek(),op=tok.value,pr=tok.type==='op'?prec[op]:0;if(!pr||pr<min)break;take(op);const right=binary(pr+1);left=apply(op,left,right);}return left;};
-        const ternary=()=>{let v=binary(1);if(peek().type==='op'&&peek().value==='?'){take('?');const yes=ternary();take(':');const no=ternary();v=v?yes:no;}return v;};
-        const result=ternary(); if(peek().type!=='eof')throw new Error(`多余内容：${peek().value}`); return result;
+        return ATTExpression.evaluate(expression, phraseExprEnvV71(context, rule));
     }
 
     function renderPhraseIfBlocksV71(template, context, rule, errors, depth=0) {
@@ -17563,14 +17816,42 @@
 
             status.textContent = '正在读取当前页面记录版本…';
 
-            // 先使用 AutoTable 自己刚才的 records/query 请求重新取一次当前数据，
-            // 确保 recordId / version / 原进展都是最新的。
-            const refreshResult = await refreshCapturedPageRecords();
+            // 刷新只更新版本和内容，不能改变用户选中的 recordId。
+            syncCaptureScope();
+            const batch = {
+                root: latestRoot, rows: latestRows, query: state.apiCapture.latestQuery, progressFieldId: latestProgressDef.fieldId,
+                fingerprints: new Map(latestRows.map(row => [row, bulkRowFingerprint(row, latestRoot)]))
+            };
+            if (!isCurrentCapturedQuery(batch.query) || !batch.query.completed || !Array.isArray(batch.query.items)) {
+                throw new Error('当前视图记录快照尚未就绪，请等待加载完成后重试');
+            }
+            const initialIndex = buildBulkRecordIndex(batch.query.items, latestRoot);
+            const usedIds = new Set();
+            const targetIds = latestRows.map(row => findCapturedRecordForRow(row, latestRoot, initialIndex)).map(match => {
+                if (!match.record) throw new Error(`写入前校验失败：${match.identity.businessCode || '选中行'} · ${match.reason}`);
+                const id = String(match.record.id);
+                if (usedIds.has(id)) throw new Error('多个选中行对应同一条记录，已停止写入');
+                usedIds.add(id);
+                return id;
+            });
+            const refreshResult = await refreshCapturedPageRecords(batch.query);
 
             if (!refreshResult.ok) {
                 throw new Error(
                     `${refreshResult.reason}。请刷新 AutoTable 页面后再试一次。`
                 );
+            }
+
+            assertBulkContext(batch);
+            let recordIndex = buildBulkRecordIndex(refreshResult.items, latestRoot);
+            const matches = latestRows.map(row => findCapturedRecordForRow(row, latestRoot, recordIndex));
+            for (let i = 0; i < matches.length; i++) {
+                const match = matches[i];
+                if (!match.record) throw new Error(`写入前校验失败：${match.identity.businessCode || '选中行'} · ${match.reason}`);
+                if (String(match.record.id) !== targetIds[i]) throw new Error('刷新后选中记录的身份已变化，已停止写入');
+                if (!isValidRecordVersion(match.record.version)) {
+                    throw new Error('写入前校验失败：记录缺少有效版本');
+                }
             }
 
             let success = 0;
@@ -17580,8 +17861,9 @@
             for (let i = 0; i < latestRows.length; i++) {
                 if (state.bulkProgressCancelRequested) break;
 
+                assertBulkContext(batch);
                 const row = latestRows[i];
-                const match = findCapturedRecordForRow(row, latestRoot);
+                const match = {...matches[i], record: recordIndex.byId.get(String(matches[i].record.id))};
 
                 const rowLabel =
                     match.identity.businessCode ||
@@ -17624,20 +17906,25 @@
                 let result = await directPatchProgress(
                     match.record,
                     latestProgressDef.fieldId,
-                    targetValue
+                    targetValue,
+                    batch.query
                 );
 
+                assertBulkContext(batch);
                 // expectedVersion 冲突：重新 query 后只重试一次。
-                if (!result.ok && [409, 412].includes(result.status)) {
+                if (!result.ok && [409, 412].includes(result.status) && !state.bulkProgressCancelRequested) {
                     status.textContent =
                         `${rowLabel} 版本已变化，正在刷新后重试…`;
 
-                    const retryRefresh = await refreshCapturedPageRecords();
+                    assertBulkContext(batch);
+                    const retryRefresh = await refreshCapturedPageRecords(batch.query);
 
                     if (retryRefresh.ok) {
-                        const rematch = findCapturedRecordForRow(row, latestRoot);
+                        assertBulkContext(batch);
+                        recordIndex = buildBulkRecordIndex(retryRefresh.items, latestRoot);
+                        const rematch = findCapturedRecordForRow(row, latestRoot, recordIndex);
 
-                        if (rematch.record) {
+                        if (rematch.record && String(rematch.record.id) === String(match.record.id) && !state.bulkProgressCancelRequested) {
                             const newestOld = String(
                                 rematch.record.values?.[latestProgressDef.fieldId] ??
                                 rematch.record.rawValues?.[latestProgressDef.fieldId] ??
@@ -17652,9 +17939,11 @@
                             result = await directPatchProgress(
                                 rematch.record,
                                 latestProgressDef.fieldId,
-                                newestTarget
+                                newestTarget,
+                                batch.query
                             );
 
+                            assertBulkContext(batch);
                             if (result.ok) {
                                 updateVisibleProgressCell(
                                     row,
@@ -18778,6 +19067,7 @@
         let themeRefreshTimer = null;
 
         const observer = new MutationObserver(mutations => {
+            syncCaptureScope();
             if (PERF) PERF.counters.mainObserverCallbacks++;
             contactPageMutations(mutations);
             /*
@@ -19087,7 +19377,6 @@
         navigationTables: [],
         navigationCollapsed: new WeakSet(),
         headingObserver: null,
-        pageObserver: null,
         rebuildTimer: 0,
         contextTimer: 0,
         activeRaf: 0,
@@ -20542,8 +20831,7 @@
     }
 
     function findDocumentEditor() {
-        const candidates = Array.from(document.querySelectorAll(DOC_TOOLS.editorSelector));
-        return candidates.find(isVisibleElement) || candidates[0] || null;
+        return ATTDocumentContext.findEditor(true);
     }
 
     function isDocumentView() {
@@ -21134,14 +21422,28 @@
 
     function bindEditorObserver(editor) {
         if (editor) workspaceSyncDocument(editor);
-        else {workspaceFlushMemory(); W.editor = null; W.view = null; closeWorkspaceDialog(); closeChapterMenu();}
+        else {
+            workspaceFlushMemory();
+            clearTimeout(W.restoreTimer);
+            W.restoreTimer = 0;
+            W.readingPending = null;
+            W.editor = null; W.view = null;
+            closeWorkspaceDialog(); closeChapterMenu();
+        }
         if (docState.editor === editor && docState.headingObserver) return;
 
         docState.headingObserver?.disconnect();
         docState.headingObserver = null;
         docState.editor = editor || null;
 
-        if (!editor) return;
+        if (!editor) {
+            clearTimeout(docState.rebuildTimer);
+            cancelAnimationFrame(docState.activeRaf);
+            docState.rebuildTimer = 0;
+            docState.activeRaf = 0;
+            docState.jumpToken++;
+            return;
+        }
 
         docState.headingObserver = new MutationObserver(() => {
             scheduleOutlineRebuild(160);
@@ -21206,24 +21508,7 @@
         workspaceInit();
         bindDocumentNavigationEvents();
         addStyles();
-        syncDocumentContext();
-
-        docState.pageObserver = new MutationObserver(mutations => {
-            const hasExternalMutation = mutations.some(record => {
-                const target = record.target instanceof Element ? record.target : record.target?.parentElement;
-                // V7.16.5：表格虚拟行复用不可能改变文档编辑上下文，直接早退。
-                if (target?.closest?.('.grid-virtual-body')) return false;
-                if (!(target instanceof Element)) return true;
-                return !target.closest('#att-toolbox-root, #att-document-outline, #att-doc-table-mini-toolbar-v7170, #att-doc-table-nested-guard-v7170, #att-doc-table-toast-v7170, #att-doc-table-assist-overlay-v7172,#att-dtp-edges-v7180,#att-dtp-context-v7180,#att-dtp-dialog-v7180,#att-dtp-frozen-v7180,#att-dtp-column-hit-v7181,#att-dtp-scroll-layer-v7182,#att-dtp-more-popup-v7183,#att-doc-workspace-dialog-v7190,#att-doc-workspace-chapter-menu-v7190');
-            });
-
-            if (hasExternalMutation) scheduleContextSync(80);
-        });
-
-        docState.pageObserver.observe(document.documentElement, {
-            childList: true,
-            subtree: true
-        });
+        ATTDocumentContext.subscribe(() => scheduleContextSync(0));
 
         document.addEventListener('scroll', event => {
             if (event.target instanceof Element && event.target.closest?.('#att-document-outline')) return;
@@ -21283,7 +21568,6 @@
         currentIndex: -1,
         editor: null,
         editorObserver: null,
-        pageObserver: null,
         searchTimer: 0,
         ensureTimer: 0,
         messageTimer: 0,
@@ -21450,13 +21734,7 @@
     }
 
     function findEditor() {
-        const candidates = Array.from(document.querySelectorAll(SEARCH.editorSelector));
-        return candidates.find(el => {
-            if (!(el instanceof HTMLElement)) return false;
-            const rect = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-        }) || null;
+        return ATTDocumentContext.findEditor();
     }
 
     function getToolsSection() {
@@ -22110,6 +22388,8 @@
         searchState.editor = editor || null;
 
         if (!editor) {
+            clearTimeout(searchState.searchTimer);
+            searchState.searchTimer = 0;
             clearHighlights();
             searchState.matches = [];
             searchState.currentIndex = -1;
@@ -22139,29 +22419,9 @@
     function initSearchTools() {
         addSearchStyles();
         bindUiEvents();
-        ensureSearchCard();
-        syncEditorObserver();
-
-        searchState.pageObserver = new MutationObserver(mutations => {
-            let needsEnsure = false;
-            let editorMayChange = false;
-
-            for (const record of mutations) {
-                const target = record.target instanceof Element ? record.target : record.target?.parentElement;
-                if (target?.closest?.('.grid-virtual-body')) continue;
-                if (target instanceof Element && target.closest?.(`#${SEARCH.cardId}`)) continue;
-                needsEnsure = true;
-                editorMayChange = true;
-                break;
-            }
-
-            if (needsEnsure) scheduleEnsureCard(80);
-            if (editorMayChange) syncEditorObserver();
-        });
-
-        searchState.pageObserver.observe(document.documentElement, {
-            childList: true,
-            subtree: true
+        ATTDocumentContext.subscribe(() => {
+            syncEditorObserver();
+            scheduleEnsureCard(0);
         });
 
         console.log('[AutoTable 文档查找] V6 已加载：实时查找 / 高亮 / 上下定位 / 替换当前 / 全部替换');
@@ -29716,7 +29976,6 @@
     const VALID_MODES = new Set(['cell', 'row']);
     const VALID_SCOPES = new Set(['table', 'global']);
     const VALID_RULE_TYPES = new Set(['standard','advanced']);
-    const exprTokenCache = new Map();
     let enabled = Boolean(GM_getValue(MOD.keyEnabled, false));
     let groups = normalizeGroups(GM_getValue(MOD.keyGroups, []));
     let activeGroupId = String(GM_getValue(MOD.keyActiveGroup, '') || '');
@@ -30123,50 +30382,6 @@
         return d.getTime();
     }
 
-    function tokenizeHighlightExpr(input) {
-        const src = String(input ?? '');
-        if (exprTokenCache.has(src)) return exprTokenCache.get(src);
-        const out = []; let i = 0;
-        const isIdStart = ch => /[A-Za-z_]/.test(ch);
-        const isId = ch => /[A-Za-z0-9_]/.test(ch);
-        while (i < src.length) {
-            const ch = src[i];
-            if (/\s/.test(ch)) { i++; continue; }
-            if (ch === '"' || ch === "'") {
-                const quote = ch; let value = ''; i++; let closed = false;
-                while (i < src.length) {
-                    const c = src[i++];
-                    if (c === quote) { closed = true; break; }
-                    if (c === '\\') {
-                        if (i >= src.length) break;
-                        const e = src[i++];
-                        const map = { n:'\n', r:'\r', t:'\t', '\\':'\\', '"':'"', "'":"'" };
-                        value += Object.prototype.hasOwnProperty.call(map, e) ? map[e] : ('\\' + e);
-                    } else value += c;
-                }
-                if (!closed) throw new Error('字符串没有结束引号');
-                out.push({type:'string',value}); continue;
-            }
-            if (/\d/.test(ch) || (ch === '.' && /\d/.test(src[i+1] || ''))) {
-                const m = src.slice(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);
-                out.push({type:'number',value:Number(m[0])}); i += m[0].length; continue;
-            }
-            if (isIdStart(ch)) {
-                let j=i+1; while(j<src.length && isId(src[j])) j++;
-                out.push({type:'id',value:src.slice(i,j)}); i=j; continue;
-            }
-            const op3=src.slice(i,i+3), op2=src.slice(i,i+2);
-            if (['===','!=='].includes(op3)) { out.push({type:'op',value:op3}); i+=3; continue; }
-            if (['&&','||','==','!=','>=','<='].includes(op2)) { out.push({type:'op',value:op2}); i+=2; continue; }
-            if ('+-*/%!><()?,:'.includes(ch)) { out.push({type:'op',value:ch}); i++; continue; }
-            throw new Error(`不支持的字符：${ch}`);
-        }
-        out.push({type:'eof',value:''});
-        if (exprTokenCache.size > 80) exprTokenCache.clear();
-        exprTokenCache.set(src,out);
-        return out;
-    }
-
     function getRowFieldValue(row, root, map, name) {
         if (!(row instanceof Element) || !map?.byName) return '';
         const fieldName = cleanText(name);
@@ -30178,7 +30393,6 @@
     }
 
     function evalHighlightExpr(expression, context) {
-        const tokens = tokenizeHighlightExpr(expression); let p = 0;
         const todayTs = dateOffsetMidnight(0);
         const getField = name => getRowFieldValue(context.row, context.root, context.map, name);
         const funcs = {
@@ -30208,36 +30422,7 @@
             today: todayTs, yesterday: dateOffsetMidnight(-1), tomorrow: dateOffsetMidnight(1), now: Date.now(),
             true:true, false:false, null:null
         };
-        const peek=()=>tokens[p]||{type:'eof',value:''};
-        const take=(value=null)=>{const t=peek(); if(value!==null&&t.value!==value)throw new Error(`期望 ${value}，实际 ${t.value||'结束'}`); p++; return t;};
-        const prec={'||':1,'&&':2,'==':3,'!=':3,'===':3,'!==':3,'>':4,'>=':4,'<':4,'<=':4,'+':5,'-':5,'*':6,'/':6,'%':6};
-        const apply=(op,a,b)=>{switch(op){
-            case'||':return a||b; case'&&':return a&&b; case'==':return a==b; case'!=':return a!=b; case'===':return a===b; case'!==':return a!==b;
-            case'>':return a>b; case'>=':return a>=b; case'<':return a<b; case'<=':return a<=b;
-            case'+':return (typeof a==='string'||typeof b==='string')?String(a??'')+String(b??''):Number(a)+Number(b);
-            case'-':return Number(a)-Number(b); case'*':return Number(a)*Number(b); case'/':return Number(a)/Number(b); case'%':return Number(a)%Number(b);
-            default:throw new Error(`不支持运算符 ${op}`);
-        }};
-        const primary=()=>{
-            const t=peek();
-            if(t.type==='number'||t.type==='string'){p++;return t.value;}
-            if(t.type==='op'&&t.value==='('){take('(');const v=ternary();take(')');return v;}
-            if(t.type==='id'){
-                p++; const name=t.value;
-                if(peek().type==='op'&&peek().value==='('){
-                    take('('); const args=[];
-                    if(!(peek().type==='op'&&peek().value===')')){while(true){args.push(ternary());if(peek().type==='op'&&peek().value===','){take(',');continue;}break;}}
-                    take(')'); const fn=funcs[name]; if(typeof fn!=='function')throw new Error(`不允许的函数：${name}`); return fn(...args);
-                }
-                if(Object.prototype.hasOwnProperty.call(vars,name))return vars[name];
-                throw new Error(`未知变量：${name}`);
-            }
-            throw new Error(`无法解析：${t.value||'表达式结束'}`);
-        };
-        const unary=()=>{const tok=peek(),op=tok.value;if(tok.type==='op'&&['!','+','-'].includes(op)){take(op);const v=unary();return op==='!'?!v:op==='+'?Number(v):-Number(v);}return primary();};
-        const binary=(min=1)=>{let left=unary();while(true){const tok=peek(),op=tok.value,pr=tok.type==='op'?prec[op]:0;if(!pr||pr<min)break;take(op);const right=binary(pr+1);left=apply(op,left,right);}return left;};
-        const ternary=()=>{let v=binary(1);if(peek().type==='op'&&peek().value==='?'){take('?');const yes=ternary();take(':');const no=ternary();v=v?yes:no;}return v;};
-        const result=ternary(); if(peek().type!=='eof')throw new Error(`多余内容：${peek().value}`); return result;
+        return ATTExpression.evaluate(expression, {vars, funcs});
     }
 
     function validateAdvancedExpression(rule, root = getPrimaryGridRoot()) {
@@ -33538,7 +33723,7 @@
         dragPointerId: null,
         dragTimer: 0,
         gridCache: new WeakMap(),
-        metrics: { contextRefreshes: 0, dragRefreshSkips: 0, rangeSelections: 0, dragApplySkips: 0 },
+        metrics: { contextRefreshes: 0, dragRefreshSkips: 0, rangeSelections: 0, dragApplySkips: 0, frozenRebuilds: 0, frozenWidthReads: 0 },
         selectionError: '',
         pointerGesture: null,
         blockedCellDrags: 0,
@@ -33548,7 +33733,7 @@
         pendingStructureSync: false,
         pendingContentRefresh: false,
         interactionEpoch: 0,
-        editorOwner:null, frozenTable:null, edgeGesture:null, edgeSignature:null, edgeTable:null, tableDialog:null
+        editorOwner:null, frozenTable:null, frozenHeaderCache:null, edgeGesture:null, edgeSignature:null, edgeTable:null, tableDialog:null
     };
 
     function safeGet(key, fallback) {
@@ -34650,10 +34835,64 @@
         Array.from(row.cells).forEach(cell=>{cell.rowSpan=1;});
     }
 
+    function clearFrozenHeaderCache() {
+        S.frozenHeaderCache?.observer.disconnect();
+        S.frozenHeaderCache?.resizeObserver?.disconnect();
+        S.frozenHeaderCache = null;
+    }
+
+    function invalidateFrozenHeader(content = true) {
+        const cache = S.frozenHeaderCache;
+        if (!cache) return;
+        cache.contentDirty ||= content;
+        cache.geometryDirty = true;
+        schedulePosition();
+    }
+
+    function getFrozenHeaderCache(table) {
+        const row = table.rows[0], cells = row?.cells || [];
+        const ancestors = [];
+        for (let node = table.parentElement; node; node = node.parentElement) ancestors.push(node);
+        const previous = S.frozenHeaderCache;
+        if (previous?.table === table && previous.row === row && previous.rowParent === row?.parentElement &&
+            previous.ancestors.length === ancestors.length && previous.ancestors.every((node, index) => node === ancestors[index]) &&
+            (!previous.contentDirty || previous.cells.length === cells.length &&
+                previous.cells.every((cell, index) => cell === cells[index]))) return previous;
+        clearFrozenHeaderCache();
+        const cache = {table, row, ancestors, rowParent:row?.parentElement, cells:Array.from(cells),
+            contentDirty:true, geometryDirty:true, scaleKey:'', widths:[], cellWidths:[]};
+        cache.observer = new MutationObserver(records => {
+            if (S.frozenHeaderCache !== cache) return;
+            records = records.filter(record => record.type !== 'attributes' || record.oldValue !== record.target.getAttribute(record.attributeName));
+            if (!records.length) return;
+            const contentChanged = table.rows[0] !== row || records.some(record => {
+                const target = record.target instanceof Element ? record.target : record.target.parentElement;
+                return row?.contains(target) || (target?.contains(row) && record.type === 'attributes');
+            });
+            S.gridCache.delete(table);
+            invalidateFrozenHeader(contentChanged);
+        });
+        cache.observer.observe(table, {subtree:true, childList:true, characterData:true, attributes:true, attributeOldValue:true});
+        for (const node of cache.ancestors) {
+            cache.observer.observe(node, {attributes:true, attributeOldValue:true, attributeFilter:['class','style','data-theme','data-theme-mode','data-color-mode','dir']});
+        }
+        if (typeof ResizeObserver === 'function') {
+            cache.resizeObserver = new ResizeObserver(() => {
+                if (S.frozenHeaderCache === cache) invalidateFrozenHeader(false);
+            });
+            for (const node of [table, row, ...cache.cells]) if (node) cache.resizeObserver.observe(node);
+        }
+        S.frozenHeaderCache = cache;
+        return cache;
+    }
+
     function updateFrozenHeader() {
         let host=document.getElementById('att-dtp-frozen-v7180');
         const table=S.frozenTable;
-        if(!S.settings.enabled || !table?.isConnected || !S.editor?.contains(table)) {host?.remove();S.frozenTable=null;return;}
+        if(!S.settings.enabled || !table?.isConnected || !S.editor?.contains(table)) {
+            host?.remove(); S.frozenTable=null; clearFrozenHeaderCache(); return;
+        }
+        const cache = getFrozenHeaderCache(table);
         const clip=tableUiViewportRect(),rect=table.getBoundingClientRect(),row=table.rows[0],r=row?.getBoundingClientRect();
         if(!r) {if(host)host.style.display='none';return;}
         const placement=frozenHeaderPlacement(rect,r,clip);
@@ -34664,11 +34903,20 @@
             host.style.cssText='position:fixed;pointer-events:none;z-index:2147482510;overflow:hidden;box-sizing:border-box;';
             document.body.appendChild(host);
         }
-        const backdrop=frozenBackdrop(table),firstPaint=getComputedStyle(row.cells[0] || row),
-            paintKey=[backdrop,firstPaint.color,firstPaint.backgroundColor,firstPaint.fontFamily,firstPaint.fontSize,firstPaint.borderColor,
-                document.documentElement.className,document.body.className].join('|'),
-            signature=row.innerHTML,sourceDoc=getEditorView()?.state.doc;
-        if(host.dataset.signature!==signature || host._sourceDoc!==sourceDoc || host._sourceTable!==table || host._paintKey!==paintKey) {
+        const sx=table.offsetWidth?rect.width/table.offsetWidth || 1:1,sy=row.offsetHeight?r.height/row.offsetHeight || 1:1;
+        const scaleKey = `${sx}:${sy}:${table.offsetWidth}:${row.offsetHeight}`;
+        if (cache.scaleKey !== scaleKey) cache.geometryDirty = true;
+        if (cache.geometryDirty) {
+            try {
+                cache.widths = frozenColumnWidths(table,row).map(width => width / sx);
+                cache.cellWidths = Array.from(row.cells, cell => cell.getBoundingClientRect().width / sx);
+            } catch (_) { host.style.display='none'; return; }
+            cache.scaleKey = scaleKey;
+            cache.geometryDirty = false;
+            S.metrics.frozenWidthReads++;
+        }
+        if (cache.contentDirty || host._cache !== cache) {
+            cache.backdrop = frozenBackdrop(table);
             const clone=table.cloneNode(false),body=document.createElement('tbody'),cloneRow=row.cloneNode(true),
                 group=document.createElement('colgroup'),content=document.createElement('div');
             clone.removeAttribute('id');clone.removeAttribute('contenteditable');clone.removeAttribute('draggable');
@@ -34676,26 +34924,26 @@
             copyHeaderPaint(table,clone);copyHeaderPaint(row.parentElement,body);copyHeaderPaint(row,cloneRow);sanitizeFrozenRow(cloneRow);
             body.appendChild(cloneRow);clone.appendChild(group);clone.appendChild(body);content.appendChild(clone);host.replaceChildren(content);
             content.style.cssText='position:absolute;transform-origin:top left;pointer-events:none;';
-            host.dataset.signature=signature;host._sourceDoc=sourceDoc;host._sourceTable=table;host._paintKey=paintKey;
+            host._cache = cache;
+            cache.contentDirty = false;
+            S.metrics.frozenRebuilds++;
         }
-        const sx=table.offsetWidth?rect.width/table.offsetWidth || 1:1,sy=row.offsetHeight?r.height/row.offsetHeight || 1:1,
-            content=host.firstElementChild,clone=content.firstElementChild,group=clone.querySelector('colgroup');
-        let widths;
-        try {widths=frozenColumnWidths(table,row);} catch(_) {host.style.display='none';return;}
+        const content=host.firstElementChild,clone=content.firstElementChild,group=clone.querySelector('colgroup');
+        const widths = cache.widths;
         while(group.children.length<widths.length)group.appendChild(document.createElement('col'));
         while(group.children.length>widths.length)group.lastElementChild.remove();
-        widths.forEach((width,index)=>group.children[index].style.setProperty('width',`${width/sx}px`,'important'));
+        widths.forEach((width,index)=>group.children[index].style.setProperty('width',`${width}px`,'important'));
         clone.style.setProperty('width',`${rect.width/sx}px`,'important');clone.style.setProperty('table-layout','fixed','important');
         clone.style.setProperty('height','auto','important');clone.style.setProperty('min-height','0','important');
         clone.style.setProperty('position','static','important');clone.style.setProperty('transform','none','important');
         clone.style.setProperty('margin','0','important');clone.rows[0].style.setProperty('height',`${r.height/sy}px`,'important');
         Array.from(clone.rows[0].cells).forEach((cell,index)=>{
-            cell.style.setProperty('width',`${row.cells[index].getBoundingClientRect().width/sx}px`,'important');
+            cell.style.setProperty('width',`${cache.cellWidths[index]}px`,'important');
             cell.style.setProperty('height',`${r.height/sy}px`,'important');
         });
         content.style.left=`${placement.contentLeft}px`;content.style.top=`${placement.contentTop}px`;
         content.style.transform=`scale(${sx},${sy})`;
-        host.style.backgroundColor=backdrop;host.style.display='block';host.style.left=`${placement.left}px`;host.style.top=`${placement.top}px`;
+        host.style.backgroundColor=cache.backdrop;host.style.display='block';host.style.left=`${placement.left}px`;host.style.top=`${placement.top}px`;
         host.style.width=`${placement.width}px`;host.style.height=`${placement.height}px`;
     }
 
@@ -36920,7 +37168,9 @@
             refreshDragAfterScroll();
             if (S.frozenTable || S.table || document.getElementById(DTP.toolbarId)?.classList.contains('is-visible') || S.assistOverlay?.style.display === 'block') schedulePosition();
         }, { capture: true, passive: true });
-        window.addEventListener('resize', schedulePosition, { passive: true });
+        window.addEventListener('resize', () => { invalidateFrozenHeader(); schedulePosition(); }, { passive: true });
+        window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => invalidateFrozenHeader());
+        document.fonts?.addEventListener('loadingdone', () => invalidateFrozenHeader());
         window.addEventListener('popstate', () => scheduleStructureSync(40));
 
         S.observer = new MutationObserver(records => {
@@ -37675,3 +37925,4 @@
     else window.addEventListener('DOMContentLoaded', init, { once: true });
 })();
 
+})();

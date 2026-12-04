@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' blob: data:; connect-src 'none'"><title>AutoTable 本地回归测试</title>
+<style>
+body{font:14px system-ui;margin:20px;background:#fff;color:#222}.fixture-controls{display:flex;gap:10px;margin-bottom:16px}button{padding:6px 12px}.document-view-page{height:620px;position:relative;display:flex}.document-view-shell{height:100%;flex:1;min-width:0;overflow:auto}.document-editor__content{padding:20px;min-height:100%;outline:none;box-sizing:border-box}.tableWrapper{margin:20px 0}table{border-collapse:collapse;width:100%;table-layout:fixed}td,th{border:1px solid #aaa;padding:8px}th{background:#eef1f4}#noise{padding:8px}body.fixture-dark{background:#25282e;color:#eee}body.fixture-dark th{background:#333;color:#eee}
+</style>
+<script>
+const fixtureStorage = new Map();
+window.GM_getValue = (key, fallback) => fixtureStorage.has(key) ? structuredClone(fixtureStorage.get(key)) : fallback;
+window.GM_setValue = (key, value) => fixtureStorage.set(key, structuredClone(value));
+window.GM_listValues = () => [...fixtureStorage.keys()];
+window.GM_deleteValue = key => fixtureStorage.delete(key);
+window.GM_setClipboard = value => { window.fixtureClipboard = value; };
+window.GM_addStyle = css => { const style = document.createElement('style'); style.textContent = css; document.head.append(style); return style; };
+window.unsafeWindow = window;
+window.fixtureRequests = [];
+window.fetch = async (input, init = {}) => {
+    fixtureRequests.push({url: String(input?.url || input), method: init.method || 'GET', body: init.body || ''});
+    return new Response(JSON.stringify({items:[]}), {status:200,headers:{'content-type':'application/json'}});
+};
+</script>
+<script src="./AutoTabletools.user.js" defer></script>
+</head><body>
+<h1>AutoTable 本地回归测试</h1><p>仅加载本地脚本；GM 存储和 fetch 均为内存模拟，不连接业务系统。</p>
+<div class="fixture-controls"><button id="mount-document">进入文档</button><button id="unmount-document">离开文档</button><button id="toggle-theme">切换主题</button><button id="add-noise">普通 DOM 变化</button></div>
+<div id="noise"></div><main id="fixture-main"></main>
+<script>
+function mountFixtureDocument() {
+    const main = document.getElementById('fixture-main');
+    main.innerHTML = '<section class="document-view-page"><div class="document-view-shell"><header class="document-view-header"><div class="document-toolbar" role="toolbar" aria-label="本地文档工具栏">本地文档工具栏（模拟）</div></header><div class="document-editor__content tiptap ProseMirror" contenteditable="true"><h1>回归测试文档</h1><p id="fixture-body-text">查找测试：alpha beta alpha。</p><div class="tableWrapper"><table id="fixture-table"><tbody><tr><th>编号</th><th>名称</th><th>进展</th></tr>' + Array.from({length:36}, (_,i) => '<tr><td>'+(i+1)+'</td><td>测试记录 '+(i+1)+'</td><td>待处理</td></tr>').join('') + '</tbody></table></div><h2>第二章</h2><p>正文结束。</p></div></div></section>';
+}
+document.getElementById('mount-document').onclick = mountFixtureDocument;
+document.getElementById('unmount-document').onclick = () => document.getElementById('fixture-main').replaceChildren();
+document.getElementById('toggle-theme').onclick = () => document.body.classList.toggle('fixture-dark');
+document.getElementById('add-noise').onclick = () => { const span = document.createElement('span'); span.textContent = '普通内容 '; document.getElementById('noise').append(span); };
+</script>
+</body></html>
