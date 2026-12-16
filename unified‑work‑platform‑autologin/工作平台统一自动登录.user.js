@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         工作平台统一自动登录
 // @namespace    miuyi.work.autologin
-// @version      6.4.2
-// @description  多工作平台统一自动登录工具，支持多账号管理、账号切换、自动填充、验证码完成后自动提交、登录页严格识别及自定义登录延迟。
+// @version      6.5.1
+// @description  四平台统一多账号自动登录/切换账号，云程平台验证码自动识别，内置设置中心、可调延迟与严格登录页指纹防误填
 //
 // ==================== AutoTable PMS ====================
 // @match        http://115.190.74.246/*
@@ -19,17 +19,18 @@
 // ==================== 云程数据采集处理平台 ====================
 // @match        https://dps-ddi-prod.yuncheng-group.com/*
 //
-//
-// @updateURL    https://raw.githubusercontent.com/Mr-MiuYi1/T-Scripts-C-of-U/main/unified‑work‑platform‑autologin/工作平台统一自动登录.meta.js
-// @downloadURL  https://raw.githubusercontent.com/Mr-MiuYi1/T-Scripts-C-of-U/main/unified‑work‑platform‑autologin/工作平台统一自动登录.user.js
-//
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_xmlhttpRequest
+// @connect      read.miuyi.xyz
 // @run-at       document-idle
+//
+// @updateURL    https://raw.githubusercontent.com/Mr-MiuYi1/T-Scripts-C-of-U/main/unified‑work‑platform‑autologin/工作平台统一自动登录.meta.js
+// @downloadURL  https://raw.githubusercontent.com/Mr-MiuYi1/T-Scripts-C-of-U/main/unified‑work‑platform‑autologin/工作平台统一自动登录.user.js
+//
 // ==/UserScript==
-
 
 /*
  * ============================================================
@@ -88,7 +89,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '6.4.2';
+    const VERSION = '6.5.1';
     const CHECK_INTERVAL = 2500;
 
     // 登录延迟默认值。可在“⚙ 设置中心 → 高级设置”里修改，无需再编辑源码。
@@ -97,7 +98,13 @@
         passwordToSubmitDelay: 250,
         captchaSubmitDelay: 160,
         loginCooldown: 7000,
-        dpsEnterCooldown: 3000
+        dpsEnterCooldown: 3000,
+        // 云程平台验证码自动识别（OCR 接口）
+        ocrEnabled: true,
+        ocrApiUrl: 'https://read.miuyi.xyz/v1/images/recognize',
+        ocrApiKey: '',
+        ocrTimeout: 30000,
+        ocrMaxRetries: 3
     };
 
     const SYSTEMS = [
@@ -169,6 +176,12 @@
     let dpsEnterClickedAt = 0;
     let dpsSubmitTimer = null;
     let dpsLastSubmitTime = 0;
+    let dpsOcrInProgress = false;
+    let dpsOcrLastSrc = '';
+    let dpsOcrFilledText = null;
+    let dpsOcrAttempts = 0;
+    let dpsAutoSubmitGuardUntil = 0;
+    let dpsOcrKeyWarned = false;
 
     const log = (...args) => console.log(`[统一自动登录 V${VERSION}]`, ...args);
     const warn = (...args) => console.warn(`[统一自动登录 V${VERSION}]`, ...args);
@@ -201,6 +214,12 @@
         const number = Number(value);
         if (!Number.isFinite(number)) return fallback;
         return Math.max(0, Math.min(60000, Math.round(number)));
+    }
+
+    function normalizeOcrTimeout(value, fallback) {
+        const number = Number(value);
+        if (!Number.isFinite(number)) return fallback;
+        return Math.max(5000, Math.min(60000, Math.round(number)));
     }
 
     function getAccounts() {
@@ -255,6 +274,12 @@
         loggingIn = false;
         lastAttempt = 0;
         dpsEnterClickedAt = 0;
+        dpsOcrInProgress = false;
+        dpsOcrLastSrc = '';
+        dpsOcrFilledText = null;
+        dpsOcrAttempts = 0;
+        dpsAutoSubmitGuardUntil = 0;
+        dpsOcrKeyWarned = false;
     }
 
     // =============================================================
@@ -634,7 +659,7 @@
         return button;
     }
 
-    function createDelayField(label, value, key, note = '') {
+    function createDelayField(label, value, key, note = '', unitLabel = 'ms') {
         const row = document.createElement('label');
         Object.assign(row.style, {
             display: 'grid',
@@ -667,7 +692,7 @@
             background: '#fff', font: '13px "Microsoft YaHei",Arial,sans-serif'
         });
         const unit = document.createElement('span');
-        unit.textContent = 'ms';
+        unit.textContent = unitLabel;
         Object.assign(unit.style, { color: '#9ca3af', fontSize: '11px' });
         inputWrap.append(input, unit);
         row.append(info, inputWrap);
@@ -875,8 +900,19 @@
         save.onmouseleave = () => { save.style.background = '#2563eb'; };
 
         const restore = createSettingsButton('恢复默认', () => {
-            if (!confirm('确定恢复当前系统的默认延迟设置吗？')) return;
+            if (!confirm('确定恢复当前系统的默认延迟设置吗？OCR 配置会保留。')) return;
+            const latest = getSettings();
+            const ocrPatch = currentSystem.type === 'dps'
+                ? {
+                    ocrEnabled: latest.ocrEnabled,
+                    ocrApiUrl: latest.ocrApiUrl,
+                    ocrApiKey: latest.ocrApiKey,
+                    ocrTimeout: latest.ocrTimeout,
+                    ocrMaxRetries: latest.ocrMaxRetries
+                }
+                : null;
             resetSettings();
+            if (ocrPatch) saveSettings(ocrPatch);
             resetLoginState();
             toast('已恢复默认延迟');
             closeSettingsPanel();
@@ -885,7 +921,164 @@
         advancedButtons.append(save, restore);
         advancedSection.content.append(fields, advancedButtons);
 
-        body.append(summary, accountSection.details, autoSection.details, advancedSection.details);
+        // 验证码自动识别（仅云程平台）
+        let ocrSection = null;
+        if (currentSystem.type === 'dps') {
+            ocrSection = makeDetails('验证码自动识别', '对接图片识别 API，自动识别并填写登录验证码');
+            if (!String(settings.ocrApiKey || '').trim()) ocrSection.details.open = true;
+
+            const ocrBody = document.createElement('div');
+            Object.assign(ocrBody.style, { paddingTop: '12px', display: 'grid', gap: '10px' });
+
+            // 启用开关
+            const ocrToggleRow = document.createElement('div');
+            Object.assign(ocrToggleRow.style, {
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px'
+            });
+            ocrToggleRow.innerHTML = `
+                <span>
+                    <span style="display:block;font-size:13px;color:#374151">启用验证码自动识别</span>
+                    <span style="display:block;margin-top:3px;font-size:11px;color:#9ca3af">识别失败会自动回退为人工输入</span>
+                </span>`;
+            const ocrSwitchLabel = document.createElement('label');
+            Object.assign(ocrSwitchLabel.style, { position: 'relative', width: '44px', height: '24px', cursor: 'pointer', flex: '0 0 auto' });
+            const ocrCheckbox = document.createElement('input');
+            ocrCheckbox.type = 'checkbox';
+            ocrCheckbox.checked = settings.ocrEnabled !== false;
+            Object.assign(ocrCheckbox.style, { opacity: '0', width: '0', height: '0', position: 'absolute' });
+            const ocrTrack = document.createElement('span');
+            Object.assign(ocrTrack.style, {
+                position: 'absolute', inset: '0', borderRadius: '999px', transition: '.18s',
+                background: ocrCheckbox.checked ? '#2563eb' : '#d1d5db'
+            });
+            const ocrKnob = document.createElement('span');
+            Object.assign(ocrKnob.style, {
+                position: 'absolute', top: '3px', left: ocrCheckbox.checked ? '23px' : '3px',
+                width: '18px', height: '18px', borderRadius: '50%', background: '#fff',
+                boxShadow: '0 1px 4px rgba(0,0,0,.25)', transition: '.18s'
+            });
+            ocrSwitchLabel.append(ocrCheckbox, ocrTrack, ocrKnob);
+            ocrCheckbox.onchange = () => {
+                ocrTrack.style.background = ocrCheckbox.checked ? '#2563eb' : '#d1d5db';
+                ocrKnob.style.left = ocrCheckbox.checked ? '23px' : '3px';
+            };
+            ocrToggleRow.appendChild(ocrSwitchLabel);
+
+            // API Key
+            const keyRow = document.createElement('label');
+            Object.assign(keyRow.style, { display: 'grid', gap: '6px' });
+            const keyInfo = document.createElement('span');
+            keyInfo.innerHTML = `
+                <span style="display:block;font-size:13px;color:#374151">API Key</span>
+                <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af">仅保存在油猴脚本存储中，不写入源码</span>`;
+            const keyWrap = document.createElement('span');
+            Object.assign(keyWrap.style, { display: 'flex', gap: '6px' });
+            const keyInput = document.createElement('input');
+            keyInput.type = 'password';
+            keyInput.placeholder = '粘贴 OCR API Key';
+            keyInput.value = String(settings.ocrApiKey || '');
+            Object.assign(keyInput.style, {
+                flex: '1', minWidth: '0', boxSizing: 'border-box', border: '1px solid #d1d5db',
+                borderRadius: '7px', padding: '8px 10px', outline: 'none', color: '#111827',
+                background: '#fff', font: '13px "Microsoft YaHei",Arial,sans-serif'
+            });
+            const showKey = createSettingsButton('显示', () => {
+                keyInput.type = keyInput.type === 'password' ? 'text' : 'password';
+                showKey.textContent = keyInput.type === 'password' ? '显示' : '隐藏';
+            });
+            showKey.style.padding = '8px 10px';
+            keyWrap.append(keyInput, showKey);
+            keyRow.append(keyInfo, keyWrap);
+
+            // API 地址
+            const urlRow = document.createElement('label');
+            Object.assign(urlRow.style, { display: 'grid', gap: '6px' });
+            const urlInfo = document.createElement('span');
+            urlInfo.innerHTML = `
+                <span style="display:block;font-size:13px;color:#374151">识别接口地址</span>
+                <span style="display:block;margin-top:2px;font-size:11px;color:#9ca3af">更换域名后需同步修改脚本头部的 @connect</span>`;
+            const urlInput = document.createElement('input');
+            urlInput.type = 'text';
+            urlInput.value = String(settings.ocrApiUrl || DEFAULT_SETTINGS.ocrApiUrl);
+            Object.assign(urlInput.style, {
+                width: '100%', boxSizing: 'border-box', border: '1px solid #d1d5db',
+                borderRadius: '7px', padding: '8px 10px', outline: 'none', color: '#111827',
+                background: '#fff', font: '13px "Microsoft YaHei",Arial,sans-serif'
+            });
+            urlRow.append(urlInfo, urlInput);
+
+            const timeoutField = createDelayField('识别超时', settings.ocrTimeout, 'ocrTimeout', '单次识别请求最长等待时间');
+            const retryField = createDelayField('自动重试次数', settings.ocrMaxRetries, 'ocrMaxRetries', '验证码错误后自动换图重试次数', '次');
+            const retryInput = retryField.querySelector('input');
+            if (retryInput) {
+                retryInput.min = '1';
+                retryInput.max = '10';
+                retryInput.step = '1';
+            }
+
+            const ocrButtons = document.createElement('div');
+            Object.assign(ocrButtons.style, { display: 'flex', gap: '8px', marginTop: '2px', flexWrap: 'wrap' });
+            const saveOcr = createSettingsButton('保存识别设置', () => {
+                const key = String(keyInput.value || '').trim();
+                const url = String(urlInput.value || '').trim();
+                if (!/^https:\/\//i.test(url)) return toast('识别接口地址必须以 https:// 开头');
+                saveSettings({
+                    ocrEnabled: ocrCheckbox.checked,
+                    ocrApiKey: key,
+                    ocrApiUrl: url,
+                    ocrTimeout: normalizeOcrTimeout(timeoutField.querySelector('input').value, DEFAULT_SETTINGS.ocrTimeout),
+                    ocrMaxRetries: Math.max(1, Math.min(10, Math.round(Number(retryField.querySelector('input').value) || DEFAULT_SETTINGS.ocrMaxRetries)))
+                });
+                resetLoginState();
+                toast('验证码识别设置已保存');
+                if (ocrCheckbox.checked && key) setTimeout(checkLogin, 200);
+            });
+            saveOcr.style.flex = '1';
+            saveOcr.style.background = '#2563eb';
+            saveOcr.style.borderColor = '#2563eb';
+            saveOcr.style.color = '#fff';
+            saveOcr.onmouseenter = () => { saveOcr.style.background = '#1d4ed8'; };
+            saveOcr.onmouseleave = () => { saveOcr.style.background = '#2563eb'; };
+
+            const testOcr = createSettingsButton('测试当前验证码', async () => {
+                const key = String(keyInput.value || '').trim();
+                const url = String(urlInput.value || '').trim();
+                if (!key) return toast('请先填写 API Key');
+                if (!/^https:\/\//i.test(url)) return toast('识别接口地址必须以 https:// 开头');
+                saveSettings({
+                    ocrEnabled: ocrCheckbox.checked,
+                    ocrApiKey: key,
+                    ocrApiUrl: url,
+                    ocrTimeout: normalizeOcrTimeout(timeoutField.querySelector('input').value, DEFAULT_SETTINGS.ocrTimeout),
+                    ocrMaxRetries: Math.max(1, Math.min(10, Math.round(Number(retryField.querySelector('input').value) || DEFAULT_SETTINGS.ocrMaxRetries)))
+                });
+                const image = findDPSCaptchaImage();
+                if (!image) return toast('未找到验证码图片，请先停留在登录页');
+                toast('正在识别验证码…', 1800);
+                try {
+                    const meta = await resolveCaptchaImageBytes(image);
+                    if (!meta) throw new Error('OCR_IMAGE_UNAVAILABLE');
+                    const text = normalizeCaptchaText(await recognizeCaptchaWithRetry(meta.dataUrl));
+                    toast(text ? `识别结果：${text}` : '识别结果为空', 5000);
+                } catch (error) {
+                    toast(`识别失败：${friendlyOcrError(error)}`, 5000);
+                }
+            });
+
+            const clearKey = createSettingsButton('清除 Key', () => {
+                if (!confirm('确定清除已保存的 API Key 吗？')) return;
+                keyInput.value = '';
+                saveSettings({ ocrApiKey: '' });
+                resetLoginState();
+                toast('API Key 已清除');
+            }, true);
+
+            ocrButtons.append(saveOcr, testOcr, clearKey);
+            ocrBody.append(ocrToggleRow, keyRow, urlRow, timeoutField, retryField, ocrButtons);
+            ocrSection.content.appendChild(ocrBody);
+        }
+
+        body.append(summary, accountSection.details, autoSection.details, advancedSection.details, ...(ocrSection ? [ocrSection.details] : []));
         panel.append(header, body);
         overlay.appendChild(panel);
         overlay.addEventListener('click', event => { if (event.target === overlay) closeSettingsPanel(); });
@@ -1259,7 +1452,290 @@
     }
 
     // =============================================================
-    // DPS 登录：账号/密码自动填；验证码人工输入；第 4 位后自动登录
+    // DPS 验证码自动识别（对接图片识别 API）
+    // =============================================================
+
+    function sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function base64ToBytes(dataUrl) {
+        const commaIndex = String(dataUrl).indexOf(',');
+        if (commaIndex < 0) return null;
+        const base64 = String(dataUrl).slice(commaIndex + 1).trim();
+        if (!base64) return null;
+        try {
+            const binary = atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            return bytes;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function detectImageMediaType(dataUrl, bytes) {
+        // DPS 偶发把 JPEG 标成 data:image/png，接口要求 Content-Type 与真实字节一致，
+        // 因此必须先按文件魔数判断，再回退到 data URL 声明。
+        if (
+            bytes && bytes.length >= 8 &&
+            bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+            bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+        ) {
+            return 'image/png';
+        }
+        if (bytes && bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+            return 'image/jpeg';
+        }
+        const match = /^data:([^;,]+)/i.exec(String(dataUrl || ''));
+        if (match) {
+            const declared = match[1].toLowerCase();
+            if (declared.includes('png')) return 'image/png';
+            if (declared.includes('jpg') || declared.includes('jpeg')) return 'image/jpeg';
+        }
+        return 'image/jpeg';
+    }
+
+    function normalizeCaptchaText(text) {
+        const compact = String(text || '').replace(/[^a-zA-Z0-9]/g, '');
+        if (compact.length < 4) return '';
+        return compact.slice(0, 4);
+    }
+
+    function parseOcrResponse(response) {
+        if (!response) throw new Error('OCR_NO_RESPONSE');
+        if (response.status !== 200) {
+            let code = '';
+            try {
+                code = String((JSON.parse(response.responseText || '{}') || {}).error || '');
+            } catch (_) {}
+            throw new Error('OCR_HTTP_' + response.status + (code ? '_' + code : ''));
+        }
+        let text = '';
+        try {
+            text = String((JSON.parse(response.responseText || '{}') || {}).text || '');
+        } catch (_) {}
+        if (!text) throw new Error('OCR_EMPTY_RESULT');
+        return text;
+    }
+
+    function ocrRequest(dataUrl) {
+        const settings = getSettings();
+        const apiKey = String(settings.ocrApiKey || '').trim();
+        const apiUrl = String(settings.ocrApiUrl || '').trim();
+
+        if (!apiKey) return Promise.reject(new Error('OCR_KEY_MISSING'));
+        if (!/^https:\/\//i.test(apiUrl)) return Promise.reject(new Error('OCR_URL_INVALID'));
+
+        const bytes = base64ToBytes(dataUrl);
+        if (!bytes || !bytes.length) return Promise.reject(new Error('OCR_IMAGE_INVALID'));
+        if (bytes.length > 1048576) return Promise.reject(new Error('OCR_IMAGE_TOO_LARGE'));
+
+        const mediaType = detectImageMediaType(dataUrl, bytes);
+        const details = {
+            method: 'POST',
+            url: apiUrl,
+            timeout: Math.max(5000, Number(settings.ocrTimeout) || 30000),
+            headers: {
+                'Authorization': 'Bearer ' + apiKey,
+                'Content-Type': mediaType
+            },
+            // 原始 Blob 可让 GM_xmlhttpRequest 直接发送二进制，并由底层自动补齐 Content-Length。
+            data: new Blob([bytes], { type: mediaType })
+        };
+
+        if (typeof GM === 'object' && GM && typeof GM.xmlHttpRequest === 'function') {
+            return GM.xmlHttpRequest(details).then(parseOcrResponse);
+        }
+
+        if (typeof GM_xmlhttpRequest === 'function') {
+            return new Promise((resolve, reject) => {
+                Object.assign(details, {
+                    onload: response => {
+                        try {
+                            resolve(parseOcrResponse(response));
+                        } catch (error) {
+                            reject(error);
+                        }
+                    },
+                    onerror: () => reject(new Error('OCR_NETWORK_ERROR')),
+                    ontimeout: () => reject(new Error('OCR_TIMEOUT')),
+                    onabort: () => reject(new Error('OCR_ABORTED'))
+                });
+                try {
+                    GM_xmlhttpRequest(details);
+                } catch (error) {
+                    reject(error);
+                }
+            });
+        }
+
+        return Promise.reject(new Error('OCR_GM_UNAVAILABLE'));
+    }
+
+    function isOcrRetryable(error) {
+        const message = String(error && error.message || '');
+        return /OCR_HTTP_408|OCR_HTTP_429|OCR_HTTP_500|OCR_HTTP_503|OCR_HTTP_504|OCR_TIMEOUT|OCR_NETWORK_ERROR/.test(message);
+    }
+
+    async function recognizeCaptchaWithRetry(dataUrl) {
+        let lastError = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                return await ocrRequest(dataUrl);
+            } catch (error) {
+                lastError = error;
+                if (!isOcrRetryable(error) || attempt === 1) break;
+                await sleep(600 * (attempt + 1));
+            }
+        }
+        throw lastError || new Error('OCR_FAILED');
+    }
+
+    function friendlyOcrError(error) {
+        const message = String(error && error.message || 'OCR_FAILED');
+        if (message.includes('OCR_KEY_MISSING')) return '未配置 API Key';
+        if (message.includes('OCR_URL_INVALID')) return 'API 地址无效';
+        if (message.includes('OCR_IMAGE_INVALID') || message.includes('OCR_IMAGE_UNAVAILABLE')) return '未能获取验证码图片';
+        if (message.includes('OCR_IMAGE_TOO_LARGE') || message.includes('OCR_HTTP_413')) return '验证码图片超过接口限制';
+        if (message.includes('OCR_HTTP_401')) return 'API Key 无效';
+        if (message.includes('OCR_HTTP_403')) return 'OCR 服务拒绝访问';
+        if (message.includes('OCR_HTTP_408')) return '图片上传超时';
+        if (message.includes('OCR_HTTP_415') || message.includes('OCR_HTTP_422_invalid_image')) return '验证码图片格式无效';
+        if (message.includes('OCR_HTTP_422_empty_result')) return '未识别出验证码文本';
+        if (message.includes('OCR_HTTP_429') || message.includes('OCR_HTTP_503') || message.includes('OCR_HTTP_504')) return 'OCR 服务繁忙，请稍后重试';
+        if (message.includes('OCR_TIMEOUT')) return '识别超时';
+        if (message.includes('OCR_NETWORK_ERROR')) return '网络请求失败';
+        if (message.includes('OCR_EMPTY_RESULT')) return '未识别出验证码文本';
+        if (message.includes('OCR_GM_UNAVAILABLE')) return '当前脚本管理器不支持 GM_xmlhttpRequest';
+        return '识别失败';
+    }
+
+    function findDPSCaptchaImage() {
+        const selectors = [
+            'form.platform-login-form .captcha-row button.captcha-image img',
+            'form.platform-login-form .captcha-row img',
+            'form .captcha-row button.captcha-image img',
+            'form .captcha-row img',
+            'form button.captcha-image img',
+            'form .captcha-image img',
+            'button.captcha-image img',
+            '.captcha-row img'
+        ];
+        for (const selector of selectors) {
+            const element = document.querySelector(selector);
+            if (element && isVisible(element)) return element;
+        }
+        const images = [...document.querySelectorAll('img')].filter(image => {
+            if (!isVisible(image)) return false;
+            const src = String(image.getAttribute('src') || '');
+            return src.startsWith('data:image/');
+        });
+        return images[images.length - 1] || null;
+    }
+
+    async function resolveCaptchaImageBytes(image) {
+        const src = String(image.getAttribute('src') || image.src || '').trim();
+        if (!src) return null;
+        if (/^data:image\//i.test(src)) return { src, dataUrl: src };
+
+        // 图片 src 也可能是同源 randomImage 接口地址，返回 JSON 中的 data URL。
+        if (/^https?:\/\//i.test(src) || /^\//.test(src)) {
+            try {
+                const response = await fetch(src, { credentials: 'include', cache: 'no-store' });
+                if (!response.ok) return null;
+                const payload = await response.json().catch(() => null);
+                const result = payload && String(payload.result || '');
+                if (/^data:image\//i.test(result)) return { src, dataUrl: result };
+            } catch (_) {}
+        }
+        return null;
+    }
+
+    async function tryRunDPSCaptchaOCR() {
+        if (dpsOcrInProgress) return;
+        if (!isRealLoginPage(currentSystem)) return;
+
+        const ui = getDPSLoginUI();
+        if (!ui) return;
+
+        const image = findDPSCaptchaImage();
+        if (!image) return;
+
+        const settings = getSettings();
+        const maxRetries = Math.max(1, Number(settings.ocrMaxRetries) || 3);
+        const src = String(image.getAttribute('src') || image.src || '').trim();
+        if (!src) return;
+        let captchaValue = String(ui.captchaInput.value || '').trim();
+
+        // 页面换图后输入框里还留着旧验证码时，先清空再识别新图。
+        const stale = dpsOcrFilledText !== null && captchaValue === dpsOcrFilledText && src !== dpsOcrLastSrc;
+        if (captchaValue && !stale) {
+            if (captchaValue.length === 4) submitDPSLogin();
+            return;
+        }
+
+        if (dpsOcrAttempts >= maxRetries) {
+            if (stale && captchaValue) {
+                setInputValue(ui.captchaInput, '');
+                captchaValue = '';
+            }
+            if (!captchaValue && document.activeElement !== ui.captchaInput) ui.captchaInput.focus();
+            return;
+        }
+
+        if (dpsOcrAttempts > 0 && src === dpsOcrLastSrc) return;
+        if (Date.now() < dpsAutoSubmitGuardUntil) return;
+
+        if (stale && captchaValue) {
+            setInputValue(ui.captchaInput, '');
+            captchaValue = '';
+        }
+
+        dpsOcrInProgress = true;
+        dpsOcrLastSrc = src;
+        dpsOcrAttempts += 1;
+
+        try {
+            const meta = await resolveCaptchaImageBytes(image);
+            if (!meta) throw new Error('OCR_IMAGE_UNAVAILABLE');
+
+            const text = await recognizeCaptchaWithRetry(meta.dataUrl);
+            const normalized = normalizeCaptchaText(text);
+            if (!normalized) throw new Error('OCR_EMPTY_RESULT');
+
+            if (!isRealLoginPage(currentSystem)) return;
+
+            const freshUi = getDPSLoginUI();
+            if (!freshUi) return;
+
+            // OCR 等待期间若验证码换图或用户已开始手输，放弃本次结果，避免填错图/覆盖输入。
+            const freshImage = findDPSCaptchaImage();
+            const freshSrc = freshImage
+                ? String(freshImage.getAttribute('src') || freshImage.src || '').trim()
+                : '';
+            if (freshSrc !== src) return;
+            if (String(freshUi.captchaInput.value || '').trim() !== captchaValue) return;
+
+            dpsOcrFilledText = normalized;
+            log('验证码识别完成，正在自动填写并登录');
+            setInputValue(freshUi.captchaInput, normalized, true);
+            dpsAutoSubmitGuardUntil = Date.now() + 900;
+            submitDPSLogin();
+        } catch (error) {
+            warn('验证码识别失败，已切换为人工输入', friendlyOcrError(error));
+            toast('验证码识别失败：' + friendlyOcrError(error), 4200);
+            const fallbackUi = getDPSLoginUI();
+            if (fallbackUi && !fallbackUi.captchaInput.value && document.activeElement !== fallbackUi.captchaInput) {
+                fallbackUi.captchaInput.focus();
+            }
+        } finally {
+            dpsOcrInProgress = false;
+        }
+    }
+
+    // =============================================================
+    // DPS 登录：账号/密码自动填；验证码自动识别；第 4 位后自动登录
     // =============================================================
 
     function findDPSVisibleInRoot(root, selectors) {
@@ -1290,6 +1766,7 @@
     function findDPSUsernameInput(root = document) {
         // 第一优先级：明确的账号语义。
         return findDPSVisibleInRoot(root, [
+            'input#form_item_account',
             'input[placeholder*="账号"]',
             'input[placeholder*="帐号"]',
             'input[placeholder*="用户名"]',
@@ -1312,6 +1789,7 @@
     function findDPSCaptchaInput(root = document) {
         // 第一优先级：明确的验证码语义。
         return findDPSVisibleInRoot(root, [
+            'input#form_item_inputCode',
             'input[placeholder*="验证码"]',
             'input[placeholder*="校验码"]',
             'input[placeholder*="图形码"]',
@@ -1327,6 +1805,11 @@
     }
 
     function findDPSLoginButton(root = document) {
+        const preferred = root.querySelector(
+            'form.platform-login-form button.login-submit, button.login-submit'
+        );
+        if (preferred && isVisible(preferred)) return preferred;
+
         const candidates = root.querySelectorAll(
             'button,a,[role="button"],input[type="submit"],input[type="button"],.el-button,.ant-btn,.ivu-btn,.arco-btn,div,span'
         );
@@ -1517,7 +2000,11 @@
             if (!isRealLoginPage(currentSystem)) return;
 
             const now = Date.now();
-            if (now - dpsLastSubmitTime < 1500) return;
+            const cooldownRemaining = 1500 - (now - dpsLastSubmitTime);
+            if (cooldownRemaining > 0) {
+                dpsSubmitTimer = setTimeout(trySubmit, cooldownRemaining + 20);
+                return;
+            }
 
             const ui = getDPSLoginUI();
             if (!ui) return;
@@ -1525,6 +2012,9 @@
             const { captchaInput, loginButton } = ui;
             const captchaValue = String(captchaInput.value || '').trim();
             if (captchaValue.length !== 4) return;
+
+            // 登录请求期间 DPS 按钮会带 ant-btn-loading；此时继续 click 会产生重复登录请求。
+            if (loginButton.classList?.contains('ant-btn-loading')) return;
 
             // 先补一次 change + blur，让只在失焦时校验验证码的组件完成状态同步。
             // 这一步放在按钮可用性判断之前，否则某些“失焦后才启用登录按钮”的页面会一直等不到按钮解锁。
@@ -1537,6 +2027,8 @@
 
             // 某些前端会在 input/change 事件后稍晚才把按钮状态更新为可提交。
             // 最多等待约 1.8 秒；这期间每 80ms 重新获取最新 DOM，避免 Vue/React 重渲染导致旧引用失效。
+            if (loginButton.classList?.contains('ant-btn-loading')) return;
+
             const disabled = !!(
                 loginButton.disabled ||
                 loginButton.getAttribute?.('disabled') !== null ||
@@ -1598,6 +2090,19 @@
 
         if (usernameInput.value !== account.username) setInputValue(usernameInput, account.username);
         if (passwordInput.value !== account.password) setInputValue(passwordInput, account.password);
+
+        const settings = getSettings();
+        const hasOcrKey = String(settings.ocrApiKey || '').trim().length > 0;
+
+        if (settings.ocrEnabled && hasOcrKey) {
+            tryRunDPSCaptchaOCR();
+            return false;
+        }
+
+        if (settings.ocrEnabled && !hasOcrKey && !dpsOcrKeyWarned) {
+            dpsOcrKeyWarned = true;
+            toast('验证码自动识别未配置 API Key，已切换为人工输入', 3600);
+        }
 
         if (!captchaInput.value && document.activeElement !== captchaInput) captchaInput.focus();
         if (String(captchaInput.value || '').trim().length === 4) submitDPSLogin();
